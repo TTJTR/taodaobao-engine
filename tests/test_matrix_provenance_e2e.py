@@ -6,11 +6,20 @@ from unittest.mock import AsyncMock
 
 import pytest
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from test_evidence_guard import _slide
 
 from app.core.errors import AppError
 from app.db.models import (
-    Capability, CustomerProfile, ProfileStatus, ReviewStatus, Source, SourceFreshness,
-    SourcePurpose, SourceStatus, SourceType, User,
+    Capability,
+    CustomerProfile,
+    ProfileStatus,
+    ReviewStatus,
+    Source,
+    SourceFreshness,
+    SourcePurpose,
+    SourceStatus,
+    SourceType,
+    User,
 )
 from app.schemas.trust import SolutionV2Payload
 from app.services.evidence_guard import EvidenceGuard
@@ -20,7 +29,6 @@ from app.services.retrieval_service import RetrievalService
 from app.services.session_service import SessionService
 from app.services.tender_service import TenderService
 from app.services.trust_gate import TrustPersistenceService, build_safe_solution
-from test_evidence_guard import _slide
 
 DATABASE = os.environ.get("TEST_DATABASE_URL")
 LIVE_SMOKE = os.environ.get("MATRIX_BAILIAN_SMOKE") == "1"
@@ -28,10 +36,17 @@ LIVE_SMOKE = os.environ.get("MATRIX_BAILIAN_SMOKE") == "1"
 
 @pytest.mark.skipif(not DATABASE, reason="TEST_DATABASE_URL is not configured")
 @pytest.mark.asyncio
-@pytest.mark.parametrize("live", [
-    False,
-    pytest.param(True, marks=pytest.mark.skipif(not LIVE_SMOKE, reason="opt-in Bailian smoke"), id="bailian"),
-])
+@pytest.mark.parametrize(
+    "live",
+    [
+        False,
+        pytest.param(
+            True,
+            marks=pytest.mark.skipif(not LIVE_SMOKE, reason="opt-in Bailian smoke"),
+            id="bailian",
+        ),
+    ],
+)
 async def test_matrix_sla_ledger_and_render_guard(monkeypatch, live):
     db = create_async_engine(DATABASE)
     factory = async_sessionmaker(db, expire_on_commit=False, autoflush=False)
@@ -40,7 +55,10 @@ async def test_matrix_sla_ledger_and_render_guard(monkeypatch, live):
         async with factory() as session:
             user = User(workspace_id=workspace, feishu_user_id=str(uuid.uuid4()), name="Test")
             profile = CustomerProfile(
-                workspace_id=workspace, customer_name="Test", profile={}, status=ProfileStatus.CONFIRMED,
+                workspace_id=workspace,
+                customer_name="Test",
+                profile={},
+                status=ProfileStatus.CONFIRMED,
             )
             session.add_all([user, profile])
             await session.flush()
@@ -99,7 +117,9 @@ async def test_matrix_sla_ledger_and_render_guard(monkeypatch, live):
             original, asset = await add_asset(quote + "。", now - timedelta(seconds=1))
             await session.commit()
 
-            old = await RetrievalService(session, workspace).retrieve("生产环境系统可用率至少 99.99%")
+            old = await RetrievalService(session, workspace).retrieve(
+                "生产环境系统可用率至少 99.99%"
+            )
             assert len(old["capabilities"]) == 5
             assert str(asset.id) not in {row["id"] for row in old["capabilities"]}
 
@@ -120,25 +140,41 @@ async def test_matrix_sla_ledger_and_render_guard(monkeypatch, live):
                 (second, quote, True),
             ]:
                 run.result_version += 1
-                run.retrieval_snapshot = {"external_context": {"response_matrix": {
-                    "id": str(matrix.id),
-                    "approved_evidence": await current_matrix_origins(session, workspace, matrix.id),
-                }}}
+                run.retrieval_snapshot = {
+                    "external_context": {
+                        "response_matrix": {
+                            "id": str(matrix.id),
+                            "approved_evidence": await current_matrix_origins(
+                                session, workspace, matrix.id
+                            ),
+                        }
+                    }
+                }
                 snapshot = {
                     **run.retrieval_snapshot,
-                    "capabilities": [{
-                        "id": str(asset.id), "source_id": str(original.id), "source_version": 1,
-                        "reviewed_source_version": 1, "source_snapshot": {"import_scope": "workspace_shared"},
-                        "evidence_quote": quote,
-                    }],
+                    "capabilities": [
+                        {
+                            "id": str(asset.id),
+                            "source_id": str(original.id),
+                            "source_version": 1,
+                            "reviewed_source_version": 1,
+                            "source_snapshot": {"import_scope": "workspace_shared"},
+                            "evidence_quote": quote,
+                        }
+                    ],
                 }
                 payload = _payload(asset.id, original.id, quote, claim_text)
-                gate = await TrustPersistenceService(session, workspace).persist_and_gate(run, payload, snapshot)
+                gate = await TrustPersistenceService(session, workspace).persist_and_gate(
+                    run, payload, snapshot
+                )
                 await session.commit()
                 ledger = await FactLedgerService(session, workspace).build_ledger(run.id)
                 assert bool(ledger.facts) is should_release
                 claims = await _claims(session, run)
-                assert bool(build_safe_solution(payload, gate, claims)["capability_composition"]) is should_release
+                assert (
+                    bool(build_safe_solution(payload, gate, claims)["capability_composition"])
+                    is should_release
+                )
                 if should_release:
                     fact = ledger.facts[0]
                     assert fact.matrix_origin["item_id"] == str(item.id)
@@ -146,9 +182,11 @@ async def test_matrix_sla_ledger_and_render_guard(monkeypatch, live):
                     assert fact.matrix_origin["slice"]["quote"] in original.content
                     guard = EvidenceGuard()
                     assert guard.validate(_slide(ledger, quote), ledger).passed
-                    assert not guard.validate(_slide(ledger, quote.replace("99.99%", "99.999%")), ledger).passed
+                    assert not guard.validate(
+                        _slide(ledger, quote.replace("99.99%", "99.999%")), ledger
+                    ).passed
 
-            # Run the real orchestrator with the formerly sixth result, and a repairable first response.
+            # Run the real orchestrator with a repairable response and the formerly sixth result.
             from app.services import solution_pipeline
             _, live_run = await _start_run(session, workspace, user.id, profile.id, second.id)
             engine = SimpleNamespace(
@@ -164,8 +202,12 @@ async def test_matrix_sla_ledger_and_render_guard(monkeypatch, live):
             await session.refresh(live_run)
             assert live_run.status.value == "completed", live_run.error_code
             assert engine.generate_solution.await_count == 2
-            assert "output_repair" in engine.generate_solution.await_args.args[0]["external_context"]
-            assert engine.generate_solution.await_args.args[1]["capabilities"][0]["asset_id"] == str(asset.id)
+            assert (
+                "output_repair" in engine.generate_solution.await_args.args[0]["external_context"]
+            )
+            assert engine.generate_solution.await_args.args[1]["capabilities"][0][
+                "asset_id"
+            ] == str(asset.id)
             ledger = await FactLedgerService(session, workspace).build_ledger(live_run.id)
             assert ledger.facts[0].matrix_origin["item_id"] == str(item.id)
             assert live_run.result["capability_composition"][0]["matrix_claim_id"] == "sla"
@@ -181,6 +223,7 @@ async def _start_run(session, workspace, user_id, profile_id, matrix_id=None):
 
 async def _claims(session, run):
     from sqlalchemy import select
+
     from app.db.models import ClaimRecord
     return (await session.scalars(select(ClaimRecord).where(
         ClaimRecord.solution_run_id == run.id,
@@ -190,37 +233,63 @@ async def _claims(session, run):
 
 def _payload(asset_id, source_id, quote, claim_text):
     pair = {"asset_id": str(asset_id), "source_id": str(source_id)}
-    return SolutionV2Payload.model_validate({
-        "schema_version": "solution-v2",
-        "solution": {
-            "capability_composition": [{"text": claim_text, "boundary": "enterprise_capability", **pair}],
-            "sources": [{"title": "Synthetic SLA", **pair}],
-            "pending_confirmations": [{"text": "Confirm rollout window", "boundary": "pending_confirmation"}],
-        },
-        "claims": [{
-            "claim_id": "sla", "section": "capability_composition", "text": claim_text,
-            "claim_type": "enterprise_capability", "boundary": "enterprise_capability",
-            "risk_level": "high", "verification_status": "entailed", "evidence_refs": ["sla/ref"],
-        }],
-        "evidence": [{
-            "evidence_key": "sla/ref", **pair, "quote": quote, "source_version": "1",
-            "reviewed_version": "1", "location": {"kind": "source_quote", "path": "content"},
-        }],
-        "claim_evidence_links": [{
-            "claim_id": "sla", "evidence_key": "sla/ref", "label": "entailed", "verifier_version": "test",
-        }],
-        "quality_attempts": [{"attempt": 1, "candidate_version": 1, "quality_report": {}}],
-        "verifier_version": "test",
-        "recommended_action": "release",
-    })
+    return SolutionV2Payload.model_validate(
+        {
+            "schema_version": "solution-v2",
+            "solution": {
+                "capability_composition": [
+                    {"text": claim_text, "boundary": "enterprise_capability", **pair}
+                ],
+                "sources": [{"title": "Synthetic SLA", **pair}],
+                "pending_confirmations": [
+                    {"text": "Confirm rollout window", "boundary": "pending_confirmation"}
+                ],
+            },
+            "claims": [
+                {
+                    "claim_id": "sla",
+                    "section": "capability_composition",
+                    "text": claim_text,
+                    "claim_type": "enterprise_capability",
+                    "boundary": "enterprise_capability",
+                    "risk_level": "high",
+                    "verification_status": "entailed",
+                    "evidence_refs": ["sla/ref"],
+                }
+            ],
+            "evidence": [
+                {
+                    "evidence_key": "sla/ref",
+                    **pair,
+                    "quote": quote,
+                    "source_version": "1",
+                    "reviewed_version": "1",
+                    "location": {"kind": "source_quote", "path": "content"},
+                }
+            ],
+            "claim_evidence_links": [
+                {
+                    "claim_id": "sla",
+                    "evidence_key": "sla/ref",
+                    "label": "entailed",
+                    "verifier_version": "test",
+                }
+            ],
+            "quality_attempts": [{"attempt": 1, "candidate_version": 1, "quality_report": {}}],
+            "verifier_version": "test",
+            "recommended_action": "release",
+        }
+    )
+
 
 @pytest.mark.skipif(not DATABASE, reason="TEST_DATABASE_URL is not configured")
 @pytest.mark.asyncio
 async def test_scan_coverage_threads_through_worker_and_versioned_ack(monkeypatch, tmp_path):
+    from test_tender_parse_worker import mixed_pdf_bytes
+
     from app.core.config import settings
     from app.db.models import WorkflowTask
     from app.services import tender_task_worker
-    from test_tender_parse_worker import mixed_pdf_bytes
 
     db = create_async_engine(DATABASE)
     factory = async_sessionmaker(db, expire_on_commit=False, autoflush=False)
@@ -251,10 +320,16 @@ async def test_scan_coverage_threads_through_worker_and_versioned_ack(monkeypatc
             requirements = await service.list_requirements(tender.id)
             assert [item.source_location["page"] for item in requirements] == [1, 3]
             with pytest.raises(AppError) as blocked:
-                await service.confirm_requirement(tender.id, requirements[0].id, requirements[0].version)
+                await service.confirm_requirement(
+                    tender.id, requirements[0].id, requirements[0].version
+                )
             assert blocked.value.status_code == 409
-            await service.acknowledge_parse_coverage(tender.id, uuid.UUID(coverage["parse_version_id"]))
-            await service.confirm_requirement(tender.id, requirements[0].id, requirements[0].version)
+            await service.acknowledge_parse_coverage(
+                tender.id, uuid.UUID(coverage["parse_version_id"])
+            )
+            await service.confirm_requirement(
+                tender.id, requirements[0].id, requirements[0].version
+            )
             await service.queue_parse(tender.id, artifact.id, reparse=True)
             await tender_task_worker.run_tender_parse_task(task.id, workspace, tender.id)
             await session.refresh(tender)

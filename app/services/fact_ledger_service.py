@@ -6,9 +6,9 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
 from app.db.models import ClaimEvidenceLink, ClaimRecord, EvidenceRecord, SolutionRun, Source
-from app.services.matrix_origin import claim_origin_is_current, requires_matrix_origin
 from app.schemas.presentation import FactAtom, FactLedger, LedgerEvidence
 from app.services.evidence_source_eligibility import current_evidence_source_conditions
+from app.services.matrix_origin import claim_origin_is_current, requires_matrix_origin
 
 
 class FactLedgerService:
@@ -59,9 +59,9 @@ class FactLedgerService:
 
         evidence_by_claim: dict[uuid.UUID, list[LedgerEvidence]] = defaultdict(list)
         claims: dict[uuid.UUID, ClaimRecord] = {}
-        matrix = ((getattr(run, "retrieval_snapshot", None) or {}).get("external_context") or {}).get(
-            "response_matrix"
-        )
+        matrix = (
+            (getattr(run, "retrieval_snapshot", None) or {}).get("external_context") or {}
+        ).get("response_matrix")
         origin_status = {}
         for claim, evidence in rows:
             if matrix and requires_matrix_origin(claim.boundary, claim.claim_text):
@@ -72,7 +72,10 @@ class FactLedgerService:
                 if not origin_status[claim.id]:
                     continue
                 entry = claim.matrix_origin["slice"]
-                if str(evidence.asset_id) != entry["asset_id"] or str(evidence.source_id) != entry["source_id"]:
+                if (
+                    str(evidence.asset_id) != entry["asset_id"]
+                    or str(evidence.source_id) != entry["source_id"]
+                ):
                     continue
             claims[claim.id] = claim
             evidence_by_claim[claim.id].append(

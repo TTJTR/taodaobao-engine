@@ -3,14 +3,13 @@ import json
 import re
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
 from email.utils import parsedate_to_datetime
-
-from app.core.errors import AppError, ErrorCode
+from typing import Any
 from urllib.parse import urlencode
 
 import httpx
 
+from app.core.errors import AppError, ErrorCode
 from app.integrations.protocols import (
     FeishuBitable,
     FeishuCollaborator,
@@ -245,7 +244,10 @@ class LiveFeishuAdapter:
             except ValueError:
                 response.raise_for_status()
                 raise
-            if str(payload.get("code")) in {"20010", "20026", "20037", "20073"} or payload.get("error") == "invalid_grant":
+            if (
+                str(payload.get("code")) in {"20010", "20026", "20037", "20073"}
+                or payload.get("error") == "invalid_grant"
+            ):
                 raise FeishuRefreshRejected("飞书授权已失效，请重新授权")
             response.raise_for_status()
             self._raise_oauth_error(payload)
@@ -603,7 +605,9 @@ class LiveFeishuAdapter:
         json_body: dict[str, Any] | None = None,
         params: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        response = await self._authorized_request(method, path, access_token, json=json_body, params=params)
+        response = await self._authorized_request(
+            method, path, access_token, json=json_body, params=params
+        )
         payload = response.json()
         self._raise_api_error(payload)
         return payload
@@ -629,7 +633,10 @@ class LiveFeishuAdapter:
                         delay = max(delay, float(header))
                     except ValueError:
                         try:
-                            delay = max(delay, (parsedate_to_datetime(header) - datetime.now(UTC)).total_seconds())
+                            delay = max(
+                                delay,
+                                (parsedate_to_datetime(header) - datetime.now(UTC)).total_seconds(),
+                            )
                         except (ValueError, TypeError, OverflowError):
                             pass
                     if delay > 5.0:
@@ -655,7 +662,11 @@ class LiveFeishuAdapter:
                 ) or response.status_code == 401 and code in {"", "99991663"}
                 if managed and expired:
                     if replay:
-                        raise AppError(ErrorCode.FEISHU_AUTH_EXPIRED, "飞书授权无法恢复，请重新授权", status_code=401)
+                        raise AppError(
+                            ErrorCode.FEISHU_AUTH_EXPIRED,
+                            "飞书授权无法恢复，请重新授权",
+                            status_code=401,
+                        )
                     token = await credential.resolve(token)
                     continue
                 response.raise_for_status()

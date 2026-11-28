@@ -66,7 +66,9 @@ def get_feishu_adapter() -> FeishuAdapter:
     try:
         validate_live_token_encryption()
     except TokenEncryptionError as exc:
-        raise AppError(ErrorCode.PROVIDER_UNAVAILABLE, "飞书凭据加密配置无效", status_code=503) from exc
+        raise AppError(
+            ErrorCode.PROVIDER_UNAVAILABLE, "飞书凭据加密配置无效", status_code=503
+        ) from exc
     return LiveFeishuAdapter(
         settings.feishu_app_id,
         settings.feishu_app_secret,

@@ -14,9 +14,9 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from app.api import deps
 from app.api.v1.routes import feishu_resources
+from app.core import token_crypto
 from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
-from app.core import token_crypto
 from app.db.models import User
 from app.integrations.feishu import LiveFeishuAdapter
 from app.main import app
@@ -50,7 +50,9 @@ def feishu_stub(monkeypatch):
             time.sleep(0.04)
             if state["invalid"]:
                 return self.respond(400, {"code": 20037})
-            return self.respond(200, {"access_token": "new", "refresh_token": "rotated", "expires_in": 7200})
+            return self.respond(
+                200, {"access_token": "new", "refresh_token": "rotated", "expires_in": 7200}
+            )
 
         def do_GET(self):
             state["requests"] += 1
@@ -120,9 +122,14 @@ async def test_provider_lifecycle_on_isolated_database(monkeypatch, feishu_stub,
             def disabled():
                 raise AppError(ErrorCode.PROVIDER_UNAVAILABLE, "disabled", status_code=503)
             monkeypatch.setattr(feishu_resources, "get_feishu_adapter", disabled)
-            cookies = {settings.session_cookie_name: deps.get_session_codec().encode(user.id, user.workspace_id)}
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
-                                         cookies=cookies) as client:
+            cookies = {
+                settings.session_cookie_name: deps.get_session_codec().encode(
+                    user.id, user.workspace_id
+                )
+            }
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test", cookies=cookies
+            ) as client:
                 status = await client.get("/api/v1/feishu/bitable/sync-status")
                 assert status.status_code == 200 and status.json()["data"]["enabled"] is False
                 for route in ("expert-collaborations", "sources", "tenders", "sessions"):
@@ -146,7 +153,9 @@ async def test_provider_lifecycle_on_isolated_database(monkeypatch, feishu_stub,
                     await call()
                 assert caught.value.code == ErrorCode.FEISHU_AUTH_EXPIRED
         else:
-            responses = await asyncio.gather(*(call() for _ in range(5 if mode == "concurrent" else 1)))
+            responses = await asyncio.gather(
+                *(call() for _ in range(5 if mode == "concurrent" else 1))
+            )
             assert all(response["code"] == 0 for response in responses)
             assert state["user_tokens"].count("Bearer new") == len(responses)
         assert state["refreshes"] == 1
@@ -158,11 +167,19 @@ async def test_provider_lifecycle_on_isolated_database(monkeypatch, feishu_stub,
                 assert saved.feishu_token_expires_at > datetime.now(UTC) + timedelta(minutes=5)
         if mode == "revoked":
             monkeypatch.setattr(feishu_resources, "get_feishu_adapter", lambda: adapter)
-            cookies = {settings.session_cookie_name: deps.get_session_codec().encode(user.id, user.workspace_id)}
-            async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test",
-                                         cookies=cookies) as client:
+            cookies = {
+                settings.session_cookie_name: deps.get_session_codec().encode(
+                    user.id, user.workspace_id
+                )
+            }
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test", cookies=cookies
+            ) as client:
                 response = await client.get("/api/v1/feishu/resources?type=document")
-                assert response.status_code == 200 and response.json()["data"]["status"] == "reauth_required"
+                assert (
+                    response.status_code == 200
+                    and response.json()["data"]["status"] == "reauth_required"
+                )
                 assert (await client.get("/api/v1/me")).status_code == 200
             assert state["refreshes"] == 1
     finally:

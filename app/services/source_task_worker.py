@@ -11,8 +11,15 @@ from app.api.deps import get_feishu_adapter
 from app.core.config import settings
 from app.core.errors import ErrorCode
 from app.db.database import get_session_factory
-from app.db.models import JobType, ProcessStatus, SourceStatus, SourceType, WorkflowTask, WorkflowTaskStatus
-from app.db.models import SourcePurpose
+from app.db.models import (
+    JobType,
+    ProcessStatus,
+    SourcePurpose,
+    SourceStatus,
+    SourceType,
+    WorkflowTask,
+    WorkflowTaskStatus,
+)
 from app.db.repositories import JobRepository, SourceRepository, UserRepository
 from app.services.feishu_credentials import feishu_user_token
 from app.services.job_runner import run_source_job
@@ -35,7 +42,9 @@ async def _heartbeat(task_id, owner):
                 return
 
 
-async def run_source_processing_task(task_id: uuid.UUID, workspace_id: uuid.UUID, job_id: uuid.UUID):
+async def run_source_processing_task(
+    task_id: uuid.UUID, workspace_id: uuid.UUID, job_id: uuid.UUID
+):
     async with get_session_factory()() as session:
         task = await session.get(WorkflowTask, task_id)
         if (task is None or task.workspace_id != workspace_id or task.target_id != job_id
@@ -43,7 +52,11 @@ async def run_source_processing_task(task_id: uuid.UUID, workspace_id: uuid.UUID
             return
         owner = task.lease_owner
         job = await JobRepository(session, workspace_id).get(job_id)
-        source = await SourceRepository(session, workspace_id).get(job.target_id) if job is not None else None
+        source = (
+            await SourceRepository(session, workspace_id).get(job.target_id)
+            if job is not None
+            else None
+        )
         if source is None:
             await _fail_task(session, task, "资料已删除或任务不可用")
             return
@@ -67,8 +80,18 @@ async def run_source_processing_task(task_id: uuid.UUID, workspace_id: uuid.UUID
 
     heartbeat = asyncio.create_task(_heartbeat(task_id, owner))
     try:
-        await run_source_job(job_id, source_id, workspace_id, adapter, engine, access_token,
-                             task_id=task_id, lease_owner=owner, bootstrap_error=error, extraction_error=model_error)
+        await run_source_job(
+            job_id,
+            source_id,
+            workspace_id,
+            adapter,
+            engine,
+            access_token,
+            task_id=task_id,
+            lease_owner=owner,
+            bootstrap_error=error,
+            extraction_error=model_error,
+        )
     finally:
         heartbeat.cancel()
         with suppress(asyncio.CancelledError):

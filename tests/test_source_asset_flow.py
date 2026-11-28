@@ -1,5 +1,5 @@
-import os
 import hashlib
+import os
 import uuid
 from datetime import UTC, datetime, timedelta
 
@@ -140,8 +140,13 @@ async def test_experience_and_capability_sources_create_separate_review_drafts(
         assert conclusion not in chunks_seen[0] and conclusion in chunks_seen[-1]
         assert conclusion in experience.data["result"]
         assert conclusion == experience.data["source_quote"]
-        assert experience.data["source_quote_sha256"] == hashlib.sha256(conclusion.encode()).hexdigest()
-        assert all(entry["quote"] in sources[0].content for entry in experience.data["source_passages"])
+        assert (
+            experience.data["source_quote_sha256"]
+            == hashlib.sha256(conclusion.encode()).hexdigest()
+        )
+        assert all(
+            entry["quote"] in sources[0].content for entry in experience.data["source_passages"]
+        )
         assert conclusion in experience.data["embedding_text"]
         assert all(source.status == SourceStatus.PENDING_REVIEW for source in refreshed_sources)
 
@@ -157,13 +162,21 @@ async def test_feishu_reimport_retires_old_assets_and_interrupted_job_is_retryab
     url = "https://example.feishu.cn/wiki/isolated-reimport-test"
     try:
         async with factory() as session:
-            user = User(workspace_id=workspace, feishu_user_id=str(uuid.uuid4()), name="Source version test")
+            user = User(
+                workspace_id=workspace, feishu_user_id=str(uuid.uuid4()), name="Source version test"
+            )
             session.add(user)
             await session.flush()
             original = Source(
-                workspace_id=workspace, imported_by_id=user.id, type=SourceType.FEISHU_DOC,
-                purpose=SourcePurpose.EXPERIENCE, title="Version 1", content="生产故障恢复记录",
-                source_url=url, status=SourceStatus.COMPLETED, freshness_status=SourceFreshness.CURRENT,
+                workspace_id=workspace,
+                imported_by_id=user.id,
+                type=SourceType.FEISHU_DOC,
+                purpose=SourcePurpose.EXPERIENCE,
+                title="Version 1",
+                content="生产故障恢复记录",
+                source_url=url,
+                status=SourceStatus.COMPLETED,
+                freshness_status=SourceFreshness.CURRENT,
                 content_version=1,
             )
             session.add(original)
@@ -180,17 +193,26 @@ async def test_feishu_reimport_retires_old_assets_and_interrupted_job_is_retryab
             assert old["experiences"] and old["capabilities"]
 
             service = SourceService(session, workspace, user.id)
-            new = await service.import_link(url=url, purpose=SourcePurpose.EXPERIENCE, customer_profile_id=None)
+            new = await service.import_link(
+                url=url, purpose=SourcePurpose.EXPERIENCE, customer_profile_id=None
+            )
             assert new.source.id != original.id
             assert new.source.previous_version_id == original.id and new.source.content_version == 2
             assert original.freshness_status == SourceFreshness.UPDATED
-            assert all(asset.review_status == ReviewStatus.SOURCE_UPDATED and not asset.embedding_ready for asset in assets)
+            assert all(
+                asset.review_status == ReviewStatus.SOURCE_UPDATED and not asset.embedding_ready
+                for asset in assets
+            )
             current = await retrieval.retrieve("故障恢复")
             assert not current["experiences"] and not current["capabilities"]
-            duplicate = await service.import_link(url=url, purpose=SourcePurpose.EXPERIENCE, customer_profile_id=None)
+            duplicate = await service.import_link(
+                url=url, purpose=SourcePurpose.EXPERIENCE, customer_profile_id=None
+            )
             assert duplicate.job.id == new.job.id and not duplicate.should_start
 
-            new.job.updated_at = datetime.now(UTC) - timedelta(seconds=SOURCE_JOB_TIMEOUT_SECONDS + 60)
+            new.job.updated_at = datetime.now(UTC) - timedelta(
+                seconds=SOURCE_JOB_TIMEOUT_SECONDS + 60
+            )
             await session.commit()
             jobs = await service.latest_jobs([new.source.id])
             assert jobs[new.source.id].status == ProcessStatus.PENDING
@@ -203,6 +225,11 @@ async def test_feishu_reimport_retires_old_assets_and_interrupted_job_is_retryab
             assert new.source.status == SourceStatus.FAILED
             retry = await service.retry(new.source.id)
             assert retry.job.id != new.job.id and retry.source.status == SourceStatus.PENDING
-            assert await session.scalar(select(WorkflowTask).where(WorkflowTask.target_id == retry.job.id)) is not None
+            assert (
+                await session.scalar(
+                    select(WorkflowTask).where(WorkflowTask.target_id == retry.job.id)
+                )
+                is not None
+            )
     finally:
         await engine.dispose()

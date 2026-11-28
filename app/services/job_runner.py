@@ -17,8 +17,8 @@ from app.db.models import (
     ProcessStatus,
     ProfileStatus,
     ReviewStatus,
-    SourceChunkCheckpoint,
     Source,
+    SourceChunkCheckpoint,
     SourceFreshness,
     SourcePurpose,
     SourceStatus,
@@ -39,9 +39,8 @@ from app.integrations import FeishuAdapter
 from app.integrations.lightweight_document_parser import LightweightDocumentParser
 from app.integrations.protocols import FeishuCollaborator
 from app.services.ai_run_service import persist_last_ai_run
-from app.services.source_service import SOURCE_JOB_TIMEOUT_SECONDS
 from app.services.source_files import MAX_SOURCE_TEXT_CHARACTERS
-
+from app.services.source_service import SOURCE_JOB_TIMEOUT_SECONDS
 
 SOURCE_CHUNK_CHARACTERS = 2000
 _MATERIAL_PASSAGE = re.compile(
@@ -89,7 +88,9 @@ async def run_source_job(
         source = await sources.get(source_id)
         if job is None or source is None:
             return
-        acceptable_statuses = {ProcessStatus.PENDING, ProcessStatus.RUNNING} if task_id else {ProcessStatus.PENDING}
+        acceptable_statuses = (
+            {ProcessStatus.PENDING, ProcessStatus.RUNNING} if task_id else {ProcessStatus.PENDING}
+        )
         if job.status not in acceptable_statuses:
             return
 
@@ -110,7 +111,9 @@ async def run_source_job(
                 collaborators: tuple[FeishuCollaborator, ...] = ()
                 if source.type == SourceType.FEISHU_DOC and (not task_id or not source.content):
                     if feishu_adapter is None:
-                        raise RuntimeError("Feishu adapter is required for a Feishu document source")
+                        raise RuntimeError(
+                            "Feishu adapter is required for a Feishu document source"
+                        )
                     if access_token is None:
                         document = await feishu_adapter.fetch_document(source.source_url or "")
                     else:
@@ -134,24 +137,36 @@ async def run_source_job(
                     source.source_updated_at = _parse_datetime(document.source_updated_at)
                     source.synced_at = datetime.now(UTC)
                     if task_id:
-                        await _record_source_contributors(session, workspace_id, source, collaborators)
+                        await _record_source_contributors(
+                            session, workspace_id, source, collaborators
+                        )
                     await session.commit()
 
                 await stage("parsing", SourceStatus.PARSING)
                 if source.type == SourceType.LOCAL_FILE and source.content is None:
                     await session.refresh(source, attribute_names=["upload_payload"])
                     payload = source.upload_payload
-                    if not payload or hashlib.sha256(payload).hexdigest() != source.file_info["file_sha256"]:
+                    if (
+                        not payload
+                        or hashlib.sha256(payload).hexdigest() != source.file_info["file_sha256"]
+                    ):
                         raise ValueError("上传原件不存在或文件指纹不符")
                     parsed, coverage = await asyncio.to_thread(
-                        LightweightDocumentParser().parse_source_text, payload, source.file_info["mime_type"]
+                        LightweightDocumentParser().parse_source_text,
+                        payload,
+                        source.file_info["mime_type"],
                     )
                     await fence()
-                    source.file_info = {**source.file_info, **coverage,
-                                        "text_sha256": hashlib.sha256(parsed.encode("utf8")).hexdigest()}
+                    source.file_info = {
+                        **source.file_info,
+                        **coverage,
+                        "text_sha256": hashlib.sha256(parsed.encode("utf8")).hexdigest(),
+                    }
                     if len(parsed) <= MAX_SOURCE_TEXT_CHARACTERS:
                         source.content = parsed
-                        source.upload_payload = None  # The persisted normalized text is used for retries.
+                        source.upload_payload = (
+                            None  # The persisted normalized text is used for retries.
+                        )
                     await session.commit()
                     if len(parsed) > MAX_SOURCE_TEXT_CHARACTERS:
                         raise ValueError("资料提取正文超过 200,000 字符，请分成多个文件上传")
@@ -165,13 +180,19 @@ async def run_source_job(
 
                 if source.purpose == SourcePurpose.EXPERIENCE:
                     chunks = source_chunks(raw_text)
-                    drafts = await _extract_chunks(session, source, chunks, ai_engine, fence, durable=bool(task_id))
+                    drafts = await _extract_chunks(
+                        session, source, chunks, ai_engine, fence, durable=bool(task_id)
+                    )
                     await fence()
                     draft = _merge_experience_drafts(drafts)
-                    draft.update(_experience_provenance(raw_text, source.content_version, drafts, chunks))
+                    draft.update(
+                        _experience_provenance(raw_text, source.content_version, drafts, chunks)
+                    )
                     if draft["source_passages"]:
                         original = "\n".join(item["quote"] for item in draft["source_passages"])
-                        draft["embedding_text"] = f'{draft["name"]}\n{original}\n{draft.get("embedding_text") or ""}'
+                        draft["embedding_text"] = (
+                            f"{draft['name']}\n{original}\n{draft.get('embedding_text') or ''}"
+                        )
                     experiences = ExperienceRepository(session, workspace_id)
                     asset = await experiences.get_by_source(source.id)
                     if asset is None:
@@ -187,7 +208,12 @@ async def run_source_job(
                         asset.embedding_ready = False
                 elif source.purpose == SourcePurpose.CAPABILITY:
                     drafts = await _extract_chunks(
-                        session, source, source_chunks(raw_text), ai_engine, fence, durable=bool(task_id)
+                        session,
+                        source,
+                        source_chunks(raw_text),
+                        ai_engine,
+                        fence,
+                        durable=bool(task_id),
                     )
                     await fence()
                     capabilities = CapabilityRepository(session, workspace_id)
@@ -249,13 +275,19 @@ async def run_source_job(
                 source.freshness_status = SourceFreshness.DELETED
             job.status = ProcessStatus.FAILED
             job.stage = "failed"
-            job.error_code = exc.code.value if isinstance(exc, AppError) else ErrorCode.SOURCE_TEMPORARILY_UNAVAILABLE.value
+            job.error_code = (
+                exc.code.value
+                if isinstance(exc, AppError)
+                else ErrorCode.SOURCE_TEMPORARILY_UNAVAILABLE.value
+            )
             if isinstance(exc, TimeoutError):
                 job.error_summary = "资料处理超时，请重试或减少单份资料的正文长度。"
             elif isinstance(exc, BudgetExceededError):
                 job.error_summary = "资料处理超过单次 Token 预算，请分次导入。"
             else:
-                job.error_summary = ((exc.message if isinstance(exc, AppError) else str(exc)) or type(exc).__name__)[:1000]
+                job.error_summary = (
+                    (exc.message if isinstance(exc, AppError) else str(exc)) or type(exc).__name__
+                )[:1000]
             job.retry_count += 1
             job.finished_at = datetime.now(UTC)
             _finish_task(task, WorkflowTaskStatus.FAILED, job)
@@ -275,9 +307,15 @@ async def _fence_source_task(session, task_id, owner, source_id):
     )
     if task is None or task.lease_owner != owner or task.status != WorkflowTaskStatus.RUNNING:
         raise SourceLeaseLost()
-    active = await session.scalar(select(Source.id).where(
-        Source.id == source_id, Source.workspace_id == task.workspace_id, Source.is_deleted.is_(False),
-    ).with_for_update())
+    active = await session.scalar(
+        select(Source.id)
+        .where(
+            Source.id == source_id,
+            Source.workspace_id == task.workspace_id,
+            Source.is_deleted.is_(False),
+        )
+        .with_for_update()
+    )
     if active is None:
         raise SourceLeaseLost()
     return task
@@ -311,9 +349,14 @@ async def _extract_chunks(session, source, chunks, engine, fence, *, durable: bo
                 await fence()
                 await session.commit()
             if source.purpose == SourcePurpose.EXPERIENCE:
-                fresh = [_normalize_experience(await engine.extract_experience(chunk, str(source.id)))]
+                fresh = [
+                    _normalize_experience(await engine.extract_experience(chunk, str(source.id)))
+                ]
             else:
-                fresh = [_normalize_capability(item) for item in await engine.extract_capabilities(chunk, str(source.id))]
+                fresh = [
+                    _normalize_capability(item)
+                    for item in await engine.extract_capabilities(chunk, str(source.id))
+                ]
                 for item in fresh:
                     if len(chunks) > 1:
                         item["source_chunk"] = chunk
@@ -325,14 +368,30 @@ async def _extract_chunks(session, source, chunks, engine, fence, *, durable: bo
                 else:
                     item.update(source_quote=None, source_quote_sha256=None, source_anchor=None)
             await fence()
-            persist_last_ai_run(session, source.workspace_id, engine, target_type="source", target_id=source.id,
-                input_summary={"purpose": source.purpose.value, "characters": len(chunk),
-                               "chunk": index, "chunk_count": len(chunks)})
+            persist_last_ai_run(
+                session,
+                source.workspace_id,
+                engine,
+                target_type="source",
+                target_id=source.id,
+                input_summary={
+                    "purpose": source.purpose.value,
+                    "characters": len(chunk),
+                    "chunk": index,
+                    "chunk_count": len(chunks),
+                },
+            )
             if durable:
-                session.add(SourceChunkCheckpoint(
-                    source_id=key[0], source_version=key[1], chunk_index=key[2], chunk_sha256=key[3],
-                    job_kind=key[4], result=fresh,
-                ))
+                session.add(
+                    SourceChunkCheckpoint(
+                        source_id=key[0],
+                        source_version=key[1],
+                        chunk_index=key[2],
+                        chunk_sha256=key[3],
+                        job_kind=key[4],
+                        result=fresh,
+                    )
+                )
                 await session.commit()
             drafts.extend(fresh)
     finally:
@@ -466,7 +525,9 @@ def _merge_experience_drafts(drafts: list[dict]) -> dict:
     merged["evidence_status"] = statuses.pop() if len(statuses) == 1 else "unclear"
     # Prioritize the result so a late conclusion survives the embedding provider's input cap.
     merged["embedding_text"] = "\n".join(
-        merged[field] for field in ("name", "result", "applicable_problem", "solution") if merged.get(field)
+        merged[field]
+        for field in ("name", "result", "applicable_problem", "solution")
+        if merged.get(field)
     )
     return merged
 
@@ -493,8 +554,12 @@ def _experience_provenance(text: str, version: int, drafts: list[dict], chunks: 
     unique = dict.fromkeys([*tail_passages, *quotes])
     return {
         "source_quote": primary,
-        "source_anchor": f"sha256:{hashlib.sha256(primary.encode('utf8')).hexdigest()}" if primary else None,
-        "source_quote_sha256": hashlib.sha256(primary.encode("utf8")).hexdigest() if primary else None,
+        "source_anchor": f"sha256:{hashlib.sha256(primary.encode('utf8')).hexdigest()}"
+        if primary
+        else None,
+        "source_quote_sha256": hashlib.sha256(primary.encode("utf8")).hexdigest()
+        if primary
+        else None,
         "source_passages": [
             {"quote": quote, "quote_sha256": hashlib.sha256(quote.encode("utf8")).hexdigest(),
              "source_version": version}

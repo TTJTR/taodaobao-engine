@@ -308,7 +308,9 @@ def mixed_pdf_bytes():
 
     from pypdf import PdfWriter
     from pypdf.generic import (
-        DecodedStreamObject, DictionaryObject, NameObject,
+        DecodedStreamObject,
+        DictionaryObject,
+        NameObject,
     )
 
     writer = PdfWriter()
@@ -349,14 +351,18 @@ def test_table_rows_stitch_only_between_adjacent_pages():
     from app.integrations.lightweight_document_parser import _pdf_requirements
 
     header = "序号 指标\n分类 一级指标 二级指标 是否可以作为评分因素 指标要求 指标使用说明"
-    first = f"10\n{header}\n94 兼容 支持 ODBC\n95 兼容 *JDBC 否 支持 JDBC 供应商需根据用户需求，提供"
+    first = (
+        f"10\n{header}\n94 兼容 支持 ODBC\n95 兼容 *JDBC 否 支持 JDBC 供应商需根据用户需求，提供"
+    )
     second = f"11\n{header}\n要求 兼容 JDBC规范的数据库接口\n96 服务 提供交付介质"
     rows = _pdf_requirements([(10, first), (11, second)])
     assert [row.location["table_row"] for row in rows] == [94, 95, 96]
     assert rows[1].location["page"] == 10 and rows[1].location["pages"] == [10, 11]
     assert rows[1].text.endswith("兼容 JDBC规范的数据库接口")
     assert rows[1].location["quote_hash"] == sha256(rows[1].text.encode()).hexdigest()
-    assert all("pages" not in row.location for row in _pdf_requirements([(10, first), (12, second)]))
+    assert all(
+        "pages" not in row.location for row in _pdf_requirements([(10, first), (12, second)])
+    )
 
 
 def test_numbered_pdf_requirements_are_atomic():

@@ -34,18 +34,26 @@ def _image_resources(resources, reader, visited: set[int]) -> bool:
         if obj.get("/Subtype") == "/Image":
             return True
         if obj.get("/Subtype") == "/Form":
-            if _image_resources(obj.get("/Resources", DictionaryObject()).get_object(), reader, visited):
+            if _image_resources(
+                obj.get("/Resources", DictionaryObject()).get_object(), reader, visited
+            ):
                 return True
-            if any(operator == b"INLINE IMAGE" for _, operator in ContentStream(obj, reader).operations):
+            if any(
+                operator == b"INLINE IMAGE" for _, operator in ContentStream(obj, reader).operations
+            ):
                 return True
     return False
+
 
 _TABLE_HEADER = re.compile(r"^序号\s*指标\s*分类.*?指标要求\s*指标使用说明\s*", re.S)
 _TABLE_ROW = re.compile(
     r"(?m)^(?P<number>[1-9]\d{0,3})[ \t]*(?:\n[ \t]*|[ \t]+)"
     r"(?=功能|性能|可靠|兼容|服务|安全|通用|易用|可维护|可扩展)"
 )
-_CLAUSE_START = re.compile(r"(?m)^(?=(?:\d+(?:\.\d+)+[ \t]*[\u4e00-\u9fffA-Za-z]|[（(][一二三四五六七八九十\d]+[）)]|[★▲]))")
+_CLAUSE_START = re.compile(
+    r"(?m)^(?=(?:\d+(?:\.\d+)+[ \t]*[\u4e00-\u9fffA-Za-z]|"
+    r"[（(][一二三四五六七八九十\d]+[）)]|[★▲]))"
+)
 _UNFINISHED = re.compile(r"[,，、：:]$|(?:应当|需要|并且|以及|不得|并应)$")
 
 
@@ -63,8 +71,12 @@ def is_procurement_procedure(text: str) -> bool:
 
 def _pdf_requirements(pages: list[tuple[int, str]]) -> tuple[DocumentNode, ...]:
     records: list[tuple[str, list[int], int | None]] = []
-    edges = [line.strip() for _, text in pages for line in (text.splitlines()[0], text.splitlines()[-1])
-             if re.fullmatch(r"(?:第\s*\d+\s*页.*|.+(?:采购文件|招标文件))", line.strip())]
+    edges = [
+        line.strip()
+        for _, text in pages
+        for line in (text.splitlines()[0], text.splitlines()[-1])
+        if re.fullmatch(r"(?:第\s*\d+\s*页.*|.+(?:采购文件|招标文件))", line.strip())
+    ]
     repeated = {line for line, count in Counter(edges).items() if count >= 3}
     for page, raw in pages:
         lines = raw.splitlines()
@@ -75,36 +87,60 @@ def _pdf_requirements(pages: list[tuple[int, str]]) -> tuple[DocumentNode, ...]:
         text = "\n".join(lines).strip()
         header = _TABLE_HEADER.match(text)
         if header:
-            body = text[header.end():]
+            body = text[header.end() :]
             matches = list(_TABLE_ROW.finditer(body))
             if matches:
-                prefix = body[:matches[0].start()].strip()
+                prefix = body[: matches[0].start()].strip()
                 if records and prefix:
                     last, locations, row = records[-1]
-                    if row is not None and locations[-1] + 1 == page and row + 1 == int(matches[0]["number"]):
+                    if (
+                        row is not None
+                        and locations[-1] + 1 == page
+                        and row + 1 == int(matches[0]["number"])
+                    ):
                         records[-1] = (last + "\n" + prefix, [*locations, page], row)
                         prefix = ""
                 if prefix:
                     records.append((prefix, [page], None))
                 for index, match in enumerate(matches):
                     end = matches[index + 1].start() if index + 1 < len(matches) else len(body)
-                    records.append((body[match.start():end].strip(), [page], int(match["number"])))
+                    records.append(
+                        (body[match.start() : end].strip(), [page], int(match["number"]))
+                    )
                 continue
         if not text:
             continue
         administrative = is_procurement_procedure(text)
-        anchors = [] if administrative else [match.start() for match in _CLAUSE_START.finditer(text)]
+        anchors = (
+            [] if administrative else [match.start() for match in _CLAUSE_START.finditer(text)]
+        )
         boundaries = sorted({0, *anchors, len(text)})
-        pieces = [text[a:b].strip() for a, b in zip(boundaries, boundaries[1:]) if text[a:b].strip()]
+        pieces = [
+            text[a:b].strip()
+            for a, b in zip(boundaries, boundaries[1:], strict=False)
+            if text[a:b].strip()
+        ]
         if records and pieces and not administrative and not header and 0 not in anchors:
             last, locations, row = records[-1]
-            if row is None and locations[-1] + 1 == page and _UNFINISHED.search(last) and not is_procurement_procedure(last):
+            if (
+                row is None
+                and locations[-1] + 1 == page
+                and _UNFINISHED.search(last)
+                and not is_procurement_procedure(last)
+            ):
                 records[-1] = (last + "\n" + pieces.pop(0), [*locations, page], row)
         records.extend((piece, [page], None) for piece in pieces)
     return tuple(
-        _node(text, "paragraph", {"kind": "pdf_page", "page": pages[0],
-                                  **({"pages": pages} if len(pages) > 1 else {}),
-                                  **({"table_row": row} if row is not None else {})})
+        _node(
+            text,
+            "paragraph",
+            {
+                "kind": "pdf_page",
+                "page": pages[0],
+                **({"pages": pages} if len(pages) > 1 else {}),
+                **({"table_row": row} if row is not None else {}),
+            },
+        )
         for text, pages, row in records
     )
 
@@ -163,7 +199,9 @@ class LightweightDocumentParser:
         document = self.parse(payload, mime_type)
         return "\n\n".join(node.text for node in document.nodes), {}
 
-    def _read_pdf(self, payload: bytes, *, max_pages: int | None = None) -> tuple[list[tuple[int, str]], dict]:
+    def _read_pdf(
+        self, payload: bytes, *, max_pages: int | None = None
+    ) -> tuple[list[tuple[int, str]], dict]:
         pages: list[tuple[int, str]] = []
         warnings: list[str] = []
         unreadable_pages: list[int] = []
@@ -191,8 +229,12 @@ class LightweightDocumentParser:
             else:
                 unreadable_pages.append(page_number)
                 warnings.append(f"page {page_number} has no extractable text; OCR is not enabled")
-        return pages, {"warnings": tuple(warnings), "unreadable_pages": tuple(unreadable_pages),
-                       "image_pages": tuple(image_pages), "page_count": len(reader.pages)}
+        return pages, {
+            "warnings": tuple(warnings),
+            "unreadable_pages": tuple(unreadable_pages),
+            "image_pages": tuple(image_pages),
+            "page_count": len(reader.pages),
+        }
 
     def _docx(self, payload: bytes) -> DocumentIR:
         document = Document(io.BytesIO(payload))

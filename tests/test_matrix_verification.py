@@ -6,7 +6,11 @@ from types import SimpleNamespace
 
 import pytest
 
-from app.services.matrix_verification import qualitative_points, verify_qualitative_with_model, verify_requirement
+from app.services.matrix_verification import (
+    qualitative_points,
+    verify_qualitative_with_model,
+    verify_requirement,
+)
 from app.services.retrieval_service import RetrievalService, is_administrative_clause, search_terms
 
 
@@ -32,16 +36,25 @@ def test_redo_log_default_is_distinct_from_recommended_maximum():
     assert result.evidence[0].value == "64"
     assert result.evidence[0].unit == "MiB"
     assert result.evidence[0].quote == original.rstrip("。")
-    assert verify_requirement("TiDB 单个 redo log 文件大小默认值为 128 MiB。", 1, candidates).state == "insufficient"
-    assert verify_requirement("TiDB 单个 redo log 文件大小默认值为 64 MB。", 1, candidates).state == "insufficient"
+    assert (
+        verify_requirement("TiDB 单个 redo log 文件大小默认值为 128 MiB。", 1, candidates).state
+        == "insufficient"
+    )
+    assert (
+        verify_requirement("TiDB 单个 redo log 文件大小默认值为 64 MB。", 1, candidates).state
+        == "insufficient"
+    )
 
 
 def test_recovery_and_strict_comparison_with_duration_conversion():
     candidates = [({"id": "valid"}, source("RPO=0，RTO=30s。"))]
     valid = verify_requirement("RPO 等于 0，RTO 小于 1 分钟", 1, candidates)
     assert valid.state == "supported"
-    assert [(row.metric, row.requirement.value, row.evidence.value) for row in valid.comparisons] == [
-        ("RPO", "0", "0"), ("RTO", "60", "30"),
+    assert [
+        (row.metric, row.requirement.value, row.evidence.value) for row in valid.comparisons
+    ] == [
+        ("RPO", "0", "0"),
+        ("RTO", "60", "30"),
     ]
     boundary = verify_requirement("RPO 等于 0，RTO 小于 30000 毫秒", 1, candidates)
     assert boundary.state == "insufficient"
@@ -61,16 +74,36 @@ def test_recovery_rejects_different_reports_extra_constraints_and_scope():
     combined = [({"id": "one"}, source("同城场景下 RPO=0，RTO=15s。"))]
     assert verify_requirement("异地场景下 RPO=0，RTO<1分钟", 1, combined).state == "insufficient"
     assert verify_requirement("同城场景下 RPO=0 或 RTO<1分钟", 1, combined).state == "insufficient"
-    assert verify_requirement("同城场景下 RPO=0 且 RTO<1分钟 且支持双中心", 1, combined).state == "insufficient"
-    for invalid in ("RPO=0，RTO=15s～70s。", "RPO=0，RTO=15s 并非实测。", "生产 RPO=0，测试 RTO=15s。"):
-        assert verify_requirement("RPO=0，RTO<1分钟", 1, [({"id": "one"}, source(invalid))]).state == "insufficient"
+    assert (
+        verify_requirement("同城场景下 RPO=0 且 RTO<1分钟 且支持双中心", 1, combined).state
+        == "insufficient"
+    )
+    for invalid in (
+        "RPO=0，RTO=15s～70s。",
+        "RPO=0，RTO=15s 并非实测。",
+        "生产 RPO=0，测试 RTO=15s。",
+    ):
+        assert (
+            verify_requirement("RPO=0，RTO<1分钟", 1, [({"id": "one"}, source(invalid))]).state
+            == "insufficient"
+        )
 
 
 @pytest.mark.asyncio
 async def test_procedure_and_template_are_not_technical_candidates():
     retrieval = RetrievalService(None, uuid.uuid4())
-    assert await retrieval.matrix_candidates("三、开标、评审与确定成交供应商\n9.1 评审小组审查响应文件。", object()) == []
-    assert await retrieval.matrix_candidates("附件五：《实质性要求完全响应承诺书》（参考格式）\n供应商名称（盖章）", object()) == []
+    assert (
+        await retrieval.matrix_candidates(
+            "三、开标、评审与确定成交供应商\n9.1 评审小组审查响应文件。", object()
+        )
+        == []
+    )
+    assert (
+        await retrieval.matrix_candidates(
+            "附件五：《实质性要求完全响应承诺书》（参考格式）\n供应商名称（盖章）", object()
+        )
+        == []
+    )
     assert not is_administrative_clause("投标人须知\n系统可用率至少 99.99%。")
 
 
@@ -131,9 +164,6 @@ async def _create_matrix_with_model(
         if isinstance(call.args[0], module.ResponseMatrixItem)
     )
     return item, engine
-
-
-import pytest
 
 
 @pytest.mark.asyncio
@@ -233,7 +263,9 @@ async def test_qualitative_matrix_requires_direct_evidence_for_every_point(case)
 
     points = qualitative_points(requirement)
     assert len(points) == 2
-    checked = await verify_qualitative_with_model(Engine(), verify_requirement(requirement, 1, rows), rows, points)
+    checked = await verify_qualitative_with_model(
+        Engine(), verify_requirement(requirement, 1, rows), rows, points
+    )
     assert checked.state == ("supported" if case == "full" else "insufficient")
     if case == "full":
         assert {item.quote_sha256 for item in checked.evidence} == {
@@ -254,7 +286,9 @@ def test_quantitative_or_threshold_requirements_never_enter_capability_model(req
 @pytest.mark.skipif(not os.getenv("TEST_DATABASE_URL"), reason="isolated PostgreSQL required")
 @pytest.mark.asyncio
 @pytest.mark.parametrize("limited", [False, True])
-async def test_matrix_concurrency_preserves_database_order_and_completed_budget_rows(monkeypatch, limited):
+async def test_matrix_concurrency_preserves_database_order_and_completed_budget_rows(
+    monkeypatch, limited
+):
     from sqlalchemy import select
     from sqlalchemy.ext.asyncio import create_async_engine
 
@@ -266,7 +300,12 @@ async def test_matrix_concurrency_preserves_database_order_and_completed_budget_
     db = create_async_engine(os.environ["TEST_DATABASE_URL"])
     workspace = uuid.uuid4()
     original = source("支持监控可用率。")
-    candidate = {"id": str(uuid.uuid4()), "type": "capability", "source_id": str(original.id), "data": {}}
+    candidate = {
+        "id": str(uuid.uuid4()),
+        "type": "capability",
+        "source_id": str(original.id),
+        "data": {},
+    }
     attempts = []
     completed = []
     readers = []
@@ -296,21 +335,33 @@ async def test_matrix_concurrency_preserves_database_order_and_completed_budget_
     monkeypatch.setattr(module.TenderService, "_matrix_inputs", inputs)
     try:
         async with create_session_factory(db)() as writer:
-            user = User(workspace_id=workspace, name="matrix concurrency", feishu_user_id=str(workspace))
+            user = User(
+                workspace_id=workspace, name="matrix concurrency", feishu_user_id=str(workspace)
+            )
             writer.add(user)
             await writer.commit()
             service = module.TenderService(writer, workspace, user.id)
             lines = [f"{i} 系统可用率至少 99.99%" for i in range(8)]
-            tender = await service.create_tender(title="Matrix concurrent", customer_profile_id=None,
-                pasted_text="\n".join(lines), content_base64=None, filename=None, mime_type=None)
+            tender = await service.create_tender(
+                title="Matrix concurrent",
+                customer_profile_id=None,
+                pasted_text="\n".join(lines),
+                content_base64=None,
+                filename=None,
+                mime_type=None,
+            )
             matrix = await service.create_matrix(tender.id, [], [], None, ai_engine=Engine())
             _, rows = await service.list_matrix_items(matrix.id)
             assert len(set(readers)) == 4 and writer not in readers
-            assert [requirement.requirement_text for _, requirement in rows] == [line for line in lines if line in completed]
+            assert [requirement.requirement_text for _, requirement in rows] == [
+                line for line in lines if line in completed
+            ]
             assert len(rows) == len(completed) == (3 if limited else 8)
             assert len(attempts) == (4 if limited else 8)
             assert matrix.status == ("budget_exceeded" if limited else "draft")
             assert matrix.evidence_snapshot["resource_usage"]["provider_requests"] == len(completed)
-            assert matrix.evidence_snapshot["processing"]["stop_reason"] == ("TOKEN_BUDGET_EXCEEDED" if limited else None)
+            assert matrix.evidence_snapshot["processing"]["stop_reason"] == (
+                "TOKEN_BUDGET_EXCEEDED" if limited else None
+            )
     finally:
         await db.dispose()

@@ -230,8 +230,10 @@ def build_evidence_candidates(
                 source_version=(source.source_version if source else "unknown"),
                 reviewed_version=(source.reviewed_version if source else "unknown"),
                 permission_snapshot_id=(
-                    source.permission_snapshot_id or f"workspace_shared:{asset.source_id}:{source.source_version}"
-                    if source else "missing"
+                    source.permission_snapshot_id
+                    or f"workspace_shared:{asset.source_id}:{source.source_version}"
+                    if source
+                    else "missing"
                 ),
                 quote=quote,
                 location=EvidenceLocation(kind=location_kind, value=location_value),

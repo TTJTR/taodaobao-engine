@@ -465,7 +465,9 @@ class Source(EntityMixin, WorkspaceMixin, Base):
 class SourceChunkCheckpoint(Base):
     __tablename__ = "source_chunk_checkpoints"
 
-    source_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), ForeignKey("sources.id", ondelete="CASCADE"), primary_key=True)
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sources.id", ondelete="CASCADE"), primary_key=True
+    )
     source_version: Mapped[int] = mapped_column(Integer, primary_key=True)
     chunk_index: Mapped[int] = mapped_column(Integer, primary_key=True)
     chunk_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)

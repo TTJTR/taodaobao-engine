@@ -9,7 +9,6 @@ from sqlalchemy.orm import selectinload
 
 from app.ai.embedding import AssetType, EmbeddingProvider, cosine_similarity
 from app.contracts.ai import AIEngine
-from app.integrations.lightweight_document_parser import is_procurement_procedure
 from app.db.models import (
     Capability,
     Experience,
@@ -18,9 +17,12 @@ from app.db.models import (
     SourceFreshness,
     SourceStatus,
 )
+from app.integrations.lightweight_document_parser import is_procurement_procedure
 
-
-_TERM_PATTERN = re.compile(r"[0-9]+(?:\.[0-9]+)?(?:\s*(?:%|万|ms|QPS|TPS|秒))?|[A-Za-z][A-Za-z0-9_-]*|[\u3400-\u9fff]+", re.I)
+_TERM_PATTERN = re.compile(
+    r"[0-9]+(?:\.[0-9]+)?(?:\s*(?:%|万|ms|QPS|TPS|秒))?|[A-Za-z][A-Za-z0-9_-]*|[\u3400-\u9fff]+",
+    re.I,
+)
 _STOP_BIGRAMS = {
     "至少", "不低", "低于", "系统", "要求", "支持", "提供", "应当", "必须",
     "文件", "规定", "进行", "相关", "按照", "情况", "内容", "采用",
@@ -122,7 +124,10 @@ class RetrievalService:
             for asset in pool.values():
                 scope = asset.data.get("source_chunk") or asset.data.get("source_quote") or ""
                 searchable = " ".join(
-                    [str(asset.data.get(key, "")) for key in ("name", "description", "applicable_problem")]
+                    [
+                        str(asset.data.get(key, ""))
+                        for key in ("name", "description", "applicable_problem")
+                    ]
                     + [str(scope)]
                 ).casefold()
                 lexical_hits = sum(term in searchable for term in terms if not term[0].isdigit())
@@ -131,16 +136,24 @@ class RetrievalService:
                     if vector is not None and asset.embedding is not None else 0.0
                 )
                 availability_context = "可用率" in query and "可用性" in searchable
-                if not availability_context and lexical_hits < 2 and (not lexical_hits or similarity < 0.78):
+                if (
+                    not availability_context
+                    and lexical_hits < 2
+                    and (not lexical_hits or similarity < 0.78)
+                ):
                     continue
                 snapshot = self._snapshot(asset, query, vector)
                 snapshot["match_reasons"].append(f"matrix_lexical_hits={lexical_hits}")
-                snapshot["match_reasons"].append(f"matrix_embedding={'on' if vector is not None else 'off'}")
+                snapshot["match_reasons"].append(
+                    f"matrix_embedding={'on' if vector is not None else 'off'}"
+                )
                 candidates.append((lexical_hits, similarity, {"type": kind, **snapshot}))
         candidates.sort(key=lambda item: (-item[0], -item[1], item[2]["id"]))
         return [snapshot for _, _, snapshot in candidates]
 
-    def _statement(self, model, query: str, query_vector: list[float] | None, *, limit: int, matrix_terms=None):
+    def _statement(
+        self, model, query: str, query_vector: list[float] | None, *, limit: int, matrix_terms=None
+    ):
         filters = [
             model.workspace_id == self.workspace_id,
             model.review_status == ReviewStatus.VERIFIED,

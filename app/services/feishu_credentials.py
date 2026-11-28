@@ -23,7 +23,11 @@ def feishu_user_token(user, adapter):
             connection = await session.scalar(
                 query.with_for_update().execution_options(populate_existing=True)
             )
-            if connection and _usable(connection) and connection.feishu_access_token != rejected_token:
+            if (
+                connection
+                and _usable(connection)
+                and connection.feishu_access_token != rejected_token
+            ):
                 return connection.feishu_access_token
             if not connection or not connection.feishu_refresh_token:
                 raise _reauth()

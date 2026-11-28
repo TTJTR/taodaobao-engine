@@ -1,10 +1,12 @@
 """Conservative admission and provider-reported usage for a single logical run."""
+
 import os
 from contextvars import ContextVar
 from threading import Lock
 
-
-ACTIVE_TOKEN_MEASUREMENT: ContextVar[dict[str, int] | None] = ContextVar("model_token_measurement", default=None)
+ACTIVE_TOKEN_MEASUREMENT: ContextVar[dict[str, int] | None] = ContextVar(
+    "model_token_measurement", default=None
+)
 
 
 class BudgetExceededError(RuntimeError):

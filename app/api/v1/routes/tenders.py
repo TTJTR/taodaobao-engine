@@ -7,7 +7,13 @@ from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 
-from app.api.deps import CurrentUser, DatabaseSession, WorkspaceId, get_embedding_provider, get_workspace_ai_engine
+from app.api.deps import (
+    CurrentUser,
+    DatabaseSession,
+    WorkspaceId,
+    get_embedding_provider,
+    get_workspace_ai_engine,
+)
 from app.core.errors import AppError, ErrorCode
 from app.core.idempotency import IdempotencyRoute, require_idempotency_key
 from app.core.responses import success_response
@@ -156,7 +162,9 @@ def _matrix_csv(rows) -> str:
                 item.evidence_status.value,
                 item.review_status,
                 (getattr(item, "verification", None) or {}).get("state", "legacy_unverified"),
-                json.dumps(item.verification, ensure_ascii=False) if getattr(item, "verification", None) else "",
+                json.dumps(item.verification, ensure_ascii=False)
+                if getattr(item, "verification", None)
+                else "",
             ]
         )
     return "\ufeff" + stream.getvalue()

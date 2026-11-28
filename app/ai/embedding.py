@@ -14,8 +14,8 @@ from typing import Protocol
 from pydantic import Field, model_validator
 
 from app.ai.model_client import BAILIAN_BEIJING_BASE_URL, ModelClientError, load_env_file
-from app.ai.token_budget import ACTIVE_TOKEN_BUDGET, TokenBudget
 from app.ai.schemas.base import AISchema, NonEmptyStr
+from app.ai.token_budget import ACTIVE_TOKEN_BUDGET, TokenBudget
 
 DEFAULT_EMBEDDING_MODEL = "text-embedding-v4"
 DEFAULT_EMBEDDING_DIMENSION = 1024

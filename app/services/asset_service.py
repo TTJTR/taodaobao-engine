@@ -142,7 +142,9 @@ class AssetService(Generic[AssetT]):
             or hashlib.sha256(entry["quote"].encode("utf8")).hexdigest() != entry["quote_sha256"]
             for entry in passages
         ):
-            raise AppError(ErrorCode.VALIDATION_FAILED, "经验原文证据已变化，请重新抽取后审核", status_code=409)
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED, "经验原文证据已变化，请重新抽取后审核", status_code=409
+            )
         embedding_text = str(
             asset.data.get("source_chunk")
             or asset.data.get("embedding_text")
@@ -151,8 +153,10 @@ class AssetService(Generic[AssetT]):
             ] if value)
         )
         if self.asset_type == AssetType.EXPERIENCE and passages:
-            limit = int(os.getenv("EMBEDDING_MAX_TEXT_CHARACTERS", str(DEFAULT_MAX_TEXT_CHARACTERS)))
-            # Keep the index input bounded. The complete approved draft and quotes remain in the asset.
+            limit = int(
+                os.getenv("EMBEDDING_MAX_TEXT_CHARACTERS", str(DEFAULT_MAX_TEXT_CHARACTERS))
+            )
+            # Bound the index input. The complete approved draft and quotes stay in the asset.
             priority = "\n".join(str(value) for value in (
                 asset.data.get("name"), asset.data.get("source_quote"), asset.data.get("result")
             ) if value)

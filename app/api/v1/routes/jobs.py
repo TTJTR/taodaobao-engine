@@ -7,8 +7,8 @@ from sqlalchemy import select
 from app.api.deps import DatabaseSession, WorkspaceId
 from app.core.errors import AppError, ErrorCode
 from app.core.responses import success_response
-from app.db.repositories import JobRepository
 from app.db.models import JobType, WorkflowTask, WorkflowTaskStatus
+from app.db.repositories import JobRepository
 from app.schemas.sources import JobRead
 from app.services.source_service import expire_source_job
 
@@ -28,10 +28,14 @@ async def get_job(
     await expire_source_job(session, job)
     data = JobRead.model_validate(job).model_dump(mode="json")
     if job.type == JobType.SOURCE_PROCESSING:
-        task = await session.scalar(select(WorkflowTask).where(
-            WorkflowTask.workspace_id == workspace_id, WorkflowTask.target_id == job_id,
-            WorkflowTask.kind == JobType.SOURCE_PROCESSING.value, WorkflowTask.is_deleted.is_(False),
-        ))
+        task = await session.scalar(
+            select(WorkflowTask).where(
+                WorkflowTask.workspace_id == workspace_id,
+                WorkflowTask.target_id == job_id,
+                WorkflowTask.kind == JobType.SOURCE_PROCESSING.value,
+                WorkflowTask.is_deleted.is_(False),
+            )
+        )
         if task is not None:
             data["worker_state"] = task.status.value
             if (task.status == WorkflowTaskStatus.RUNNING and task.lease_expires_at is not None

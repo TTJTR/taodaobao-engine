@@ -11,10 +11,10 @@ from app.api.deps import get_embedding_provider
 from app.core.config import settings
 from app.db.database import get_session_factory
 from app.db.models import (
+    JobType,
     MessageRole,
     ProcessStatus,
     SolutionRun,
-    JobType,
     TrustAction,
     TrustDecisionRecord,
     WorkflowTask,
@@ -76,7 +76,11 @@ async def claim_next_task(worker_id: str) -> tuple[uuid.UUID, uuid.UUID, str, uu
         task.attempt_count += 1
         task.lease_owner = worker_id
         task.heartbeat_at = now
-        lease_seconds = settings.source_worker_lease_seconds if task.kind == JobType.SOURCE_PROCESSING.value else LEASE_SECONDS
+        lease_seconds = (
+            settings.source_worker_lease_seconds
+            if task.kind == JobType.SOURCE_PROCESSING.value
+            else LEASE_SECONDS
+        )
         task.lease_expires_at = now + timedelta(seconds=lease_seconds)
         await session.commit()
         return task.id, task.workspace_id, task.kind, task.target_id

@@ -16,24 +16,45 @@ def mixed_source_pdf():
     writer = PdfWriter()
     image = DecodedStreamObject()
     image.set_data(b"\x20")
-    image.update({NameObject(key): value for key, value in {
-        "/Type": NameObject("/XObject"), "/Subtype": NameObject("/Image"),
-        "/Width": NumberObject(1), "/Height": NumberObject(1), "/ColorSpace": NameObject("/DeviceGray"),
-        "/BitsPerComponent": NumberObject(8),
-    }.items()})
+    image.update(
+        {
+            NameObject(key): value
+            for key, value in {
+                "/Type": NameObject("/XObject"),
+                "/Subtype": NameObject("/Image"),
+                "/Width": NumberObject(1),
+                "/Height": NumberObject(1),
+                "/ColorSpace": NameObject("/DeviceGray"),
+                "/BitsPerComponent": NumberObject(8),
+            }.items()
+        }
+    )
     for index in range(1, 4):
         page = writer.add_blank_page(width=350, height=300)
-        resources = DictionaryObject({NameObject("/Font"): DictionaryObject({
-            NameObject("/F1"): DictionaryObject({NameObject("/Type"): NameObject("/Font"),
-                NameObject("/Subtype"): NameObject("/Type1"), NameObject("/BaseFont"): NameObject("/Helvetica")})
-        })})
+        resources = DictionaryObject(
+            {
+                NameObject("/Font"): DictionaryObject(
+                    {
+                        NameObject("/F1"): DictionaryObject(
+                            {
+                                NameObject("/Type"): NameObject("/Font"),
+                                NameObject("/Subtype"): NameObject("/Type1"),
+                                NameObject("/BaseFont"): NameObject("/Helvetica"),
+                            }
+                        )
+                    }
+                )
+            }
+        )
         stream = DecodedStreamObject()
         if index == 2:
             stream.set_data(b"q 80 0 0 80 5 5 cm BI /W 1 /H 1 /BPC 8 /CS /G ID x EI Q")
         else:
             payload = b"BT /F1 12 Tf 10 120 Td (Measured recovery under load) Tj ET"
             if index == 3:
-                resources[NameObject("/XObject")] = DictionaryObject({NameObject("/Im1"): writer._add_object(image)})
+                resources[NameObject("/XObject")] = DictionaryObject(
+                    {NameObject("/Im1"): writer._add_object(image)}
+                )
                 payload += b" q 80 0 0 80 5 5 cm /Im1 Do Q"
             stream.set_data(payload)
         page[NameObject("/Resources")] = resources
@@ -52,12 +73,26 @@ def source_docx():
     return output.getvalue()
 
 
-@pytest.mark.parametrize("filename,mime,payload,quote", [
-    ("复盘.md", "text/markdown", "\ufeff# 上线复盘\r\n验收结果为逐字保留的原文\r\n".encode(), "验收结果为逐字保留的原文"),
-    ("复盘.txt", "text/plain", "复盘结果保留逐字原文".encode(), "复盘结果保留逐字原文"),
-    ("复盘.docx", "application/vnd.openxmlformats-officedocument.wordprocessingml.document", source_docx(), "验收结果为逐字保留的原文"),
-    ("混合.pdf", "application/pdf", mixed_source_pdf(), "Measured recovery under load"),
-], ids=["markdown", "text", "docx", "mixed-pdf"])
+@pytest.mark.parametrize(
+    "filename,mime,payload,quote",
+    [
+        (
+            "复盘.md",
+            "text/markdown",
+            "\ufeff# 上线复盘\r\n验收结果为逐字保留的原文\r\n".encode(),
+            "验收结果为逐字保留的原文",
+        ),
+        ("复盘.txt", "text/plain", "复盘结果保留逐字原文".encode(), "复盘结果保留逐字原文"),
+        (
+            "复盘.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            source_docx(),
+            "验收结果为逐字保留的原文",
+        ),
+        ("混合.pdf", "application/pdf", mixed_source_pdf(), "Measured recovery under load"),
+    ],
+    ids=["markdown", "text", "docx", "mixed-pdf"],
+)
 def test_source_formats_and_pdf_image_coverage(filename, mime, payload, quote):
     info = validate_source_file(payload, filename, mime)
     assert info["file_sha256"] == hashlib.sha256(payload).hexdigest()

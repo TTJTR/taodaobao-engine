@@ -1,15 +1,21 @@
 from typing import Literal
-import httpx
 
+import httpx
 from fastapi import APIRouter, Depends, Query, Request
 
-from app.services.feishu_credentials import feishu_user_token
-from app.api.deps import CurrentUser, DatabaseSession, FeishuAdapterDependency, WorkspaceId, get_feishu_adapter
+from app.api.deps import (
+    CurrentUser,
+    DatabaseSession,
+    FeishuAdapterDependency,
+    WorkspaceId,
+    get_feishu_adapter,
+)
 from app.core.errors import AppError, ErrorCode
 from app.core.idempotency import require_idempotency_key
 from app.core.responses import success_response
 from app.schemas.v1 import FeishuResourceRead
 from app.services.bitable_sync_service import BitableSyncService
+from app.services.feishu_credentials import feishu_user_token
 
 router = APIRouter()
 

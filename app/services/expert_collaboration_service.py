@@ -5,7 +5,6 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.services.feishu_credentials import feishu_user_token
 from app.contracts.ai import AIEngine
 from app.core.errors import AppError, ErrorCode
 from app.db.models import (
@@ -36,6 +35,7 @@ from app.integrations.protocols import FeishuAdapter
 from app.schemas.v1 import ResearchContextRead
 from app.services.ai_payload_adapter import build_solution_context
 from app.services.ai_run_service import persist_last_ai_run
+from app.services.feishu_credentials import feishu_user_token
 from app.services.research_service import ResearchTaskService
 
 ACTIVE_COLLABORATION_STATUSES = {

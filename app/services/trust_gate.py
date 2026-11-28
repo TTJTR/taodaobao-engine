@@ -266,8 +266,11 @@ class TrustPersistenceService:
                 claim_type=claim.claim_type,
                 boundary=claim.boundary,
                 risk_level=claim.risk_level,
-                verification_status=(VerificationLabel.INSUFFICIENT if claim.claim_id in blocked_claims
-                                     else VerificationLabel(claim.verification_status)),
+                verification_status=(
+                    VerificationLabel.INSUFFICIENT
+                    if claim.claim_id in blocked_claims
+                    else VerificationLabel(claim.verification_status)
+                ),
                 released=False,
                 candidate_version=run.result_version,
             )

@@ -23,8 +23,8 @@ from app.db.models import (
     WorkflowTaskStatus,
 )
 from app.schemas.trust import TrustReviewRequest
-from app.services.matrix_origin import claim_origin_is_current, requires_matrix_origin
 from app.services.evidence_source_eligibility import evidence_source_is_current
+from app.services.matrix_origin import claim_origin_is_current, requires_matrix_origin
 from app.services.trust_gate import GATE_POLICY_VERSION, THRESHOLD_VERSION
 
 
@@ -226,9 +226,9 @@ class SolutionTrustService:
             action = TrustAction.REVIEW
 
         if action in {TrustAction.RELEASE, TrustAction.DOWNGRADE}:
-            matrix = ((getattr(run, "retrieval_snapshot", None) or {}).get("external_context") or {}).get(
-                "response_matrix"
-            )
+            matrix = (
+                (getattr(run, "retrieval_snapshot", None) or {}).get("external_context") or {}
+            ).get("response_matrix")
             for claim in claims:
                 if matrix and requires_matrix_origin(claim.boundary, claim.claim_text):
                     if not await claim_origin_is_current(self.session, self.workspace_id, claim):

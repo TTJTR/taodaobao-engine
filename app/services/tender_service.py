@@ -50,7 +50,11 @@ from app.db.models import (
 )
 from app.services.matrix_origin import current_matrix_origins
 from app.services.matrix_verification import (
-    qualitative_points, recovery_metrics, verify_qualitative_with_model, verify_requirement, verify_with_model,
+    qualitative_points,
+    recovery_metrics,
+    verify_qualitative_with_model,
+    verify_requirement,
+    verify_with_model,
 )
 from app.services.retrieval_service import RetrievalService, is_administrative_clause
 from app.services.tender_parse_worker import read_and_validate_tender_source
@@ -138,15 +142,24 @@ def _requirement_category(text_value: str) -> str:
 
 def _extract_requirement_metrics(text_value: str) -> list[dict[str, str]]:
     patterns = (
-        ("date", r"(?<!\d)\d{4}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?|(?<!\d)\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?"),
+        (
+            "date",
+            r"(?<!\d)\d{4}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?|(?<!\d)\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?",
+        ),
         ("duration", r"\d+(?:\.\d+)?\s*(?:个?工作日|日内|天|周|个月|月|年)"),
         ("amount", r"\d+(?:\.\d+)?\s*(?:万元|亿元|元)"),
         ("percentage", r"\d+(?:\.\d+)?\s*%"),
         ("performance", r"\d+(?:\.\d+)?\s*(?:万)?(?:并发|QPS|TPS|ms|毫秒|秒)"),
     )
     metrics = [
-        {"type": name.lower(), "value": metric.value, "unit": metric.unit, "operator": metric.operator}
-        for name, metric in recovery_metrics(text_value).items() if metric.value is not None
+        {
+            "type": name.lower(),
+            "value": metric.value,
+            "unit": metric.unit,
+            "operator": metric.operator,
+        }
+        for name, metric in recovery_metrics(text_value).items()
+        if metric.value is not None
     ]
     seen = set()
     date_spans = [match.span() for match in re.finditer(patterns[0][1], text_value)]
@@ -345,7 +358,9 @@ def _technical_priority(requirement):
     metrics = getattr(requirement, "metrics", None) or _extract_requirement_metrics(
         requirement.requirement_text
     )
-    measurable = any(metric.get("type") in {"performance", "percentage", "rpo", "rto"} for metric in metrics)
+    measurable = any(
+        metric.get("type") in {"performance", "percentage", "rpo", "rto"} for metric in metrics
+    )
     technical = getattr(requirement, "category", None) in {"technical", "performance", "security"}
     return (not measurable, not technical)
 
@@ -952,9 +967,14 @@ class TenderService:
         total = len(requirements)
         evaluation_mode = evaluation_mode or settings.phase2_eval_mode
         if evaluation_requirement_ids is not None:
-            if (not evaluation_mode or not 1 <= len(evaluation_requirement_ids) <= 20
-                    or not evaluation_requirement_ids <= {row.id for row in requirements}):
-                raise AppError(ErrorCode.VALIDATION_FAILED, "无效的隔离评测条款范围", status_code=422)
+            if (
+                not evaluation_mode
+                or not 1 <= len(evaluation_requirement_ids) <= 20
+                or not evaluation_requirement_ids <= {row.id for row in requirements}
+            ):
+                raise AppError(
+                    ErrorCode.VALIDATION_FAILED, "无效的隔离评测条款范围", status_code=422
+                )
             requirements = [row for row in requirements if row.id in evaluation_requirement_ids]
         if evaluation_mode:
             selected_ids = {row.id for row in sorted(requirements, key=_technical_priority)[:20]}
@@ -984,7 +1004,9 @@ class TenderService:
         budget = TokenBudget()
         token = ACTIVE_TOKEN_BUDGET.set(budget)
         try:
-            clauses = [MatrixClause(row.id, row.requirement_text, row.version) for row in requirements]
+            clauses = [
+                MatrixClause(row.id, row.requirement_text, row.version) for row in requirements
+            ]
             bind = getattr(self.session, "bind", None)
             factory = create_session_factory(bind) if isinstance(bind, AsyncEngine) else None
             concurrency = settings.matrix_verify_concurrency if factory is not None else 1
@@ -996,8 +1018,11 @@ class TenderService:
         stop_reason = ErrorCode.TOKEN_BUDGET_EXCEEDED.value if stopped else None
         if stopped:
             matrix.status = "budget_exceeded"
-        external_links = ([{"snapshot_id": str(intelligence.id), "boundary": "external_context_only"}]
-                          if intelligence else [])
+        external_links = (
+            [{"snapshot_id": str(intelligence.id), "boundary": "external_context_only"}]
+            if intelligence
+            else []
+        )
         for clause in clauses:
             if clause.id not in results:
                 continue
@@ -1014,15 +1039,35 @@ class TenderService:
             else:
                 response = "当前证据不足，暂不作能力承诺。请核对要求和来源。"
                 risks = [response]
-                risk_flags = ["missing_evidence" if verification.state == "no_evidence" else verification.state]
-            self.session.add(ResponseMatrixItem(
-                workspace_id=self.workspace_id, matrix_id=matrix.id, requirement_id=clause.id,
-                response_text=response, ai_draft=response, current_answer=response, evidence_status=status,
-                verification=verification.model_dump(mode="json"), evidence_refs=matched, risks=risks,
-                internal_exp_links=[_evidence_link(row) for row in matched if row["type"] == "experience"],
-                internal_cap_links=[_evidence_link(row) for row in matched if row["type"] == "capability"],
-                external_ctx_links=external_links, risk_flags=risk_flags, review_status="pending", version=1,
-            ))
+                risk_flags = [
+                    "missing_evidence"
+                    if verification.state == "no_evidence"
+                    else verification.state
+                ]
+            self.session.add(
+                ResponseMatrixItem(
+                    workspace_id=self.workspace_id,
+                    matrix_id=matrix.id,
+                    requirement_id=clause.id,
+                    response_text=response,
+                    ai_draft=response,
+                    current_answer=response,
+                    evidence_status=status,
+                    verification=verification.model_dump(mode="json"),
+                    evidence_refs=matched,
+                    risks=risks,
+                    internal_exp_links=[
+                        _evidence_link(row) for row in matched if row["type"] == "experience"
+                    ],
+                    internal_cap_links=[
+                        _evidence_link(row) for row in matched if row["type"] == "capability"
+                    ],
+                    external_ctx_links=external_links,
+                    risk_flags=risk_flags,
+                    review_status="pending",
+                    version=1,
+                )
+            )
         matrix.evidence_snapshot = {
             **snapshot,
             "resource_usage": budget.resource_usage(),
@@ -1035,7 +1080,9 @@ class TenderService:
         await self.session.refresh(matrix)
         return matrix
 
-    async def _verify_matrix_clauses(self, clauses, evidence, embedding_provider, ai_engine, factory, concurrency):
+    async def _verify_matrix_clauses(
+        self, clauses, evidence, embedding_provider, ai_engine, factory, concurrency
+    ):
         remaining = iter(clauses)
         results = {}
         stopped = False
@@ -1049,16 +1096,22 @@ class TenderService:
                     return
                 try:
                     if factory is None:
-                        matched, sources = await self._matrix_inputs(clause.text, evidence, embedding_provider)
+                        matched, sources = await self._matrix_inputs(
+                            clause.text, evidence, embedding_provider
+                        )
                     else:
                         async with factory() as reader:
                             service = TenderService(reader, self.workspace_id, self.user_id)
-                            matched, sources = await service._matrix_inputs(clause.text, evidence, embedding_provider)
+                            matched, sources = await service._matrix_inputs(
+                                clause.text, evidence, embedding_provider
+                            )
                     verification = verify_requirement(clause.text, clause.version, sources)
                     if ai_engine is not None and verification.state != "no_evidence":
                         points = qualitative_points(clause.text)
                         if points and hasattr(ai_engine, "verify_matrix_capabilities"):
-                            verification = await verify_qualitative_with_model(ai_engine, verification, sources, points)
+                            verification = await verify_qualitative_with_model(
+                                ai_engine, verification, sources, points
+                            )
                         elif verification.evidence:
                             verification = await verify_with_model(ai_engine, verification)
                     results[clause.id] = (verification, matched)
@@ -1073,14 +1126,23 @@ class TenderService:
     async def _matrix_inputs(self, text, evidence, embedding_provider):
         if is_administrative_clause(text):
             return [], []
-        automatic = await RetrievalService(self.session, self.workspace_id).matrix_candidates(text, embedding_provider)
+        automatic = await RetrievalService(self.session, self.workspace_id).matrix_candidates(
+            text, embedding_provider
+        )
         explicit = self._match_evidence(text, evidence)
         matched = list({(row["type"], row["id"]): row for row in [*automatic, *explicit]}.values())
         sources = await self._sources_for_candidates(matched)
-        return matched, [(row, MatrixSource(source.id, source.content, source.content_version) if source else None)
-                         for row, source in sources]
+        return matched, [
+            (
+                row,
+                MatrixSource(source.id, source.content, source.content_version) if source else None,
+            )
+            for row, source in sources
+        ]
 
-    async def _sources_for_candidates(self, candidates: list[dict]) -> list[tuple[dict, Source | None]]:
+    async def _sources_for_candidates(
+        self, candidates: list[dict]
+    ) -> list[tuple[dict, Source | None]]:
         if not candidates:
             return []
         sources = {
@@ -1115,7 +1177,9 @@ class TenderService:
                 .where(
                     ResponseMatrixItem.matrix_id == matrix_id, *self._filters(ResponseMatrixItem)
                 )
-                .order_by(TenderRequirement.sequence, ResponseMatrixItem.created_at, ResponseMatrixItem.id)
+                .order_by(
+                    TenderRequirement.sequence, ResponseMatrixItem.created_at, ResponseMatrixItem.id
+                )
             )
         )
         return matrix, items
@@ -1460,7 +1524,9 @@ class TenderService:
                             "import_scope": "workspace_shared",
                             "available": True,
                             "imported_by_id": str(source.imported_by_id),
-                            "source_created_at": source.created_at.isoformat() if source.created_at else None,
+                            "source_created_at": source.created_at.isoformat()
+                            if source.created_at
+                            else None,
                             "source_updated_at": source.source_updated_at.isoformat()
                             if source.source_updated_at
                             else None,

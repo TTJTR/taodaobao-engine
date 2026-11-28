@@ -26,15 +26,15 @@ from app.db.models import (
 )
 from app.db.repositories import MessageRepository, SolutionRunRepository
 from app.schemas.trust import SolutionV2Payload
+from app.services.ai_harness import run_validated_generation
 from app.services.ai_payload_adapter import (
     build_solution_context,
     normalize_retrieval_snapshot,
     normalize_solution_v2_result,
 )
 from app.services.ai_run_service import persist_last_ai_run
-from app.services.ai_harness import run_validated_generation
-from app.services.retrieval_service import RetrievalService
 from app.services.matrix_origin import current_matrix_origins, include_matrix_evidence
+from app.services.retrieval_service import RetrievalService
 from app.services.trust_gate import TrustPersistenceService, build_safe_solution
 
 logger = logging.getLogger(__name__)
@@ -64,7 +64,9 @@ async def run_solution_pipeline(
         try:
             now = datetime.now(UTC)
             run.status = ProcessStatus.RUNNING
-            run.deadline_at = run.deadline_at or now + timedelta(seconds=settings.solution_deadline_seconds)
+            run.deadline_at = run.deadline_at or now + timedelta(
+                seconds=settings.solution_deadline_seconds
+            )
             run.attempt_count += 1
             await _set_stage(session, run, task, "retrieving")
             if delay_seconds:
@@ -81,7 +83,11 @@ async def run_solution_pipeline(
                 matrix = external_context.get("response_matrix") or {}
                 if matrix.get("id"):
                     current = await current_matrix_origins(session, workspace_id, matrix["id"])
-                    origins = [origin for origin in matrix.get("approved_evidence", []) if origin in current]
+                    origins = [
+                        origin
+                        for origin in matrix.get("approved_evidence", [])
+                        if origin in current
+                    ]
                     # Only approved, reproducible excerpts are offered for numeric commitments.
                     matrix = {"id": matrix["id"], "approved_evidence": origins[:20]}
                     external_context = {**external_context, "response_matrix": matrix}
@@ -117,7 +123,11 @@ async def run_solution_pipeline(
             if origins:
                 raw_snapshot = include_matrix_evidence(raw_snapshot, origins)
             ai_snapshot = normalize_retrieval_snapshot(raw_snapshot)
-            run.retrieval_snapshot = {**ai_snapshot, "external_context": external_context} if external_context else ai_snapshot
+            run.retrieval_snapshot = (
+                {**ai_snapshot, "external_context": external_context}
+                if external_context
+                else ai_snapshot
+            )
             _persist_token_usage(run, budget)
             await _persist_retrieval_snapshot(
                 session,
@@ -126,6 +136,7 @@ async def run_solution_pipeline(
                 raw_snapshot=raw_snapshot,
             )
             await _set_stage(session, run, task, "generating")
+
             async def generate(feedback):
                 context = solution_context
                 if feedback:
@@ -233,7 +244,8 @@ def _persist_token_usage(run, budget: TokenBudget) -> None:
     usage = budget.resource_usage()
     if usage["provider_requests"]:
         run.retrieval_snapshot = {
-            **(run.retrieval_snapshot or {}), "resource_usage": usage,
+            **(run.retrieval_snapshot or {}),
+            "resource_usage": usage,
         }
 
 
@@ -267,9 +279,7 @@ async def _persist_retrieval_snapshot(session, *, workspace_id, run, raw_snapsho
     ]
     values = {
         "snapshot_data": raw_snapshot,
-        "source_versions": {
-            item["source_id"]: item.get("source_version") for item in items
-        },
+        "source_versions": {item["source_id"]: item.get("source_version") for item in items},
         "permission_snapshot": {
             item["source_id"]: (
                 {"import_scope": scope}
@@ -330,23 +340,36 @@ def _remaining_seconds(deadline_at: datetime) -> float:
 async def _require_current_profile(session, workspace_id, snapshot) -> None:
     if not snapshot.get("id") or snapshot.get("version") is None:
         return  # Historical runs predate the versioned snapshot contract.
-    current = (await session.execute(
-        select(CustomerProfile.status, CustomerProfile.version).where(
-            CustomerProfile.id == uuid.UUID(snapshot["id"]),
-            CustomerProfile.workspace_id == workspace_id,
-            CustomerProfile.is_deleted.is_(False),
+    current = (
+        await session.execute(
+            select(CustomerProfile.status, CustomerProfile.version).where(
+                CustomerProfile.id == uuid.UUID(snapshot["id"]),
+                CustomerProfile.workspace_id == workspace_id,
+                CustomerProfile.is_deleted.is_(False),
+            )
         )
-    )).one_or_none()
-    if current is None or current.status != ProfileStatus.CONFIRMED or current.version != snapshot["version"]:
-        raise AppError(ErrorCode.VALIDATION_FAILED, "客户画像已变化，请确认后重新创建方案", status_code=409)
+    ).one_or_none()
+    if (
+        current is None
+        or current.status != ProfileStatus.CONFIRMED
+        or current.version != snapshot["version"]
+    ):
+        raise AppError(
+            ErrorCode.VALIDATION_FAILED, "客户画像已变化，请确认后重新创建方案", status_code=409
+        )
 
 
 def _validate_candidate(candidate) -> SolutionV2Payload:
     payload = SolutionV2Payload.model_validate(normalize_solution_v2_result(candidate))
     sections = payload.solution.model_dump()
-    if not any(sections.get(name) for name in (
-        "requirement_understanding", "initial_recommendations", "pending_confirmations"
-    )):
+    if not any(
+        sections.get(name)
+        for name in (
+            "requirement_understanding",
+            "initial_recommendations",
+            "pending_confirmations",
+        )
+    ):
         raise ValueError("core solution sections must contain a requirement, recommendation or gap")
     evidence = {item.evidence_key: item for item in payload.evidence}
     for claim in payload.claims:
@@ -356,8 +379,15 @@ def _validate_candidate(candidate) -> SolutionV2Payload:
             continue
         for key in claim.evidence_refs:
             item = evidence[key]
-            if not (item.quote or "").strip() or not item.source_id.strip() or not item.source_version:
-                raise ValueError(f"claim {claim.claim_id}: supporting evidence requires quote, source and version")
+            if (
+                not (item.quote or "").strip()
+                or not item.source_id.strip()
+                or not item.source_version
+            ):
+                raise ValueError(
+                    f"claim {claim.claim_id}: supporting evidence requires "
+                    "quote, source and version"
+                )
     return payload
 
 

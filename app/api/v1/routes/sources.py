@@ -21,8 +21,9 @@ from app.schemas.sources import (
     SourceRead,
     UpdateSourceRequest,
 )
-from app.services.source_service import SourceService
 from app.services.source_files import MAX_SOURCE_FILE_BYTES
+from app.services.source_service import SourceService
+
 
 class SourceRoute(IdempotencyRoute):
     def get_route_handler(self):
@@ -38,7 +39,9 @@ class SourceRoute(IdempotencyRoute):
                 message = await request.receive()
                 received += len(message.get("body", b""))
                 if received > MAX_SOURCE_FILE_BYTES:
-                    raise AppError(ErrorCode.VALIDATION_FAILED, "资料文件不能超过 10 MiB", status_code=413)
+                    raise AppError(
+                        ErrorCode.VALIDATION_FAILED, "资料文件不能超过 10 MiB", status_code=413
+                    )
                 return message
 
             return await handler(Request(request.scope, receive=receive))
@@ -134,8 +137,15 @@ async def upload_source(
         title=title, filename=unquote(filename), mime_type=request.headers.get("content-type", ""),
         payload=await request.body(), purpose=purpose, customer_profile_id=customer_profile_id,
     )
-    return success_response(request, {"job_id": str(result.job.id), "target_id": str(result.source.id),
-                                      "status": result.job.status.value, "poll_after_ms": 1000})
+    return success_response(
+        request,
+        {
+            "job_id": str(result.job.id),
+            "target_id": str(result.source.id),
+            "status": result.job.status.value,
+            "poll_after_ms": 1000,
+        },
+    )
 
 
 @router.get("")

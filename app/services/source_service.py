@@ -8,13 +8,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError, ErrorCode
 from app.db.models import (
     Capability,
+    CustomerProfile,
     Experience,
     Job,
     JobType,
     ProcessStatus,
     ReviewStatus,
     Source,
-    CustomerProfile,
     SourceFreshness,
     SourcePurpose,
     SourceStatus,
@@ -25,9 +25,13 @@ from app.db.models import (
 from app.db.repositories import JobRepository, SourceRepository
 from app.services.source_files import validate_source_file
 
-
 SOURCE_JOB_TIMEOUT_SECONDS = 600
-ACTIVE_SOURCE_STATUSES = {SourceStatus.PENDING, SourceStatus.FETCHING, SourceStatus.PARSING, SourceStatus.EXTRACTING}
+ACTIVE_SOURCE_STATUSES = {
+    SourceStatus.PENDING,
+    SourceStatus.FETCHING,
+    SourceStatus.PARSING,
+    SourceStatus.EXTRACTING,
+}
 
 
 @dataclass(frozen=True, slots=True)
@@ -43,14 +47,21 @@ async def expire_source_job(session: AsyncSession, job: Job) -> None:
             or job.status not in {ProcessStatus.PENDING, ProcessStatus.RUNNING}):
         return
     job = await session.scalar(
-        select(Job).where(Job.id == job.id).with_for_update().execution_options(populate_existing=True)
+        select(Job)
+        .where(Job.id == job.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
     )
     if job.updated_at >= cutoff or job.status not in {ProcessStatus.PENDING, ProcessStatus.RUNNING}:
         return
-    durable = await session.scalar(select(WorkflowTask.id).where(
-        WorkflowTask.workspace_id == job.workspace_id, WorkflowTask.kind == JobType.SOURCE_PROCESSING.value,
-        WorkflowTask.target_id == job.id, WorkflowTask.is_deleted.is_(False),
-    ))
+    durable = await session.scalar(
+        select(WorkflowTask.id).where(
+            WorkflowTask.workspace_id == job.workspace_id,
+            WorkflowTask.kind == JobType.SOURCE_PROCESSING.value,
+            WorkflowTask.target_id == job.id,
+            WorkflowTask.is_deleted.is_(False),
+        )
+    )
     if durable is not None:
         return
     job.status = ProcessStatus.FAILED
@@ -155,15 +166,24 @@ class SourceService:
         purpose: SourcePurpose, customer_profile_id: uuid.UUID | None,
     ) -> SourceImportResult:
         info = validate_source_file(payload, filename, mime_type)
-        if customer_profile_id is not None and not await self.session.scalar(select(CustomerProfile.id).where(
-            CustomerProfile.id == customer_profile_id, CustomerProfile.workspace_id == self.sources.workspace_id,
-            CustomerProfile.is_deleted.is_(False),
-        )):
+        if customer_profile_id is not None and not await self.session.scalar(
+            select(CustomerProfile.id).where(
+                CustomerProfile.id == customer_profile_id,
+                CustomerProfile.workspace_id == self.sources.workspace_id,
+                CustomerProfile.is_deleted.is_(False),
+            )
+        ):
             raise AppError(ErrorCode.VALIDATION_FAILED, "关联的客户画像不存在", status_code=404)
         source = await self.sources.create(
-            customer_profile_id=customer_profile_id, imported_by_id=self.user_id, type=SourceType.LOCAL_FILE,
-            purpose=purpose, title=(title or "").strip() or info["filename"][:200], tags=[],
-            status=SourceStatus.PENDING, file_info=info, upload_payload=payload,
+            customer_profile_id=customer_profile_id,
+            imported_by_id=self.user_id,
+            type=SourceType.LOCAL_FILE,
+            purpose=purpose,
+            title=(title or "").strip() or info["filename"][:200],
+            tags=[],
+            status=SourceStatus.PENDING,
+            file_info=info,
+            upload_payload=payload,
         )
         job = await self._create_job(source.id)
         await self.session.commit()
@@ -192,7 +212,9 @@ class SourceService:
         )
         return items, total
 
-    async def latest_jobs(self, source_ids: list[uuid.UUID], *, expire: bool = True) -> dict[uuid.UUID, Job]:
+    async def latest_jobs(
+        self, source_ids: list[uuid.UUID], *, expire: bool = True
+    ) -> dict[uuid.UUID, Job]:
         if not source_ids:
             return {}
         query = (
@@ -227,7 +249,9 @@ class SourceService:
         if purpose is not None and purpose != source.purpose:
             await self.session.refresh(source, with_for_update=True)
             if source.status in ACTIVE_SOURCE_STATUSES:
-                raise AppError(ErrorCode.VALIDATION_FAILED, "资料处理完成后才能更改用途", status_code=409)
+                raise AppError(
+                    ErrorCode.VALIDATION_FAILED, "资料处理完成后才能更改用途", status_code=409
+                )
         if title is not None:
             source.title = title.strip()
         if tags is not None:
@@ -331,9 +355,16 @@ class SourceService:
             stage="pending",
             retry_count=0,
         )
-        self.session.add(WorkflowTask(
-            workspace_id=self.sources.workspace_id, kind=JobType.SOURCE_PROCESSING.value, target_id=job.id,
-            status=WorkflowTaskStatus.QUEUED, stage="queued", trace_id=uuid.uuid4().hex,
-            payload={"actor_id": str(self.user_id)}, available_at=datetime.now(UTC),
-        ))
+        self.session.add(
+            WorkflowTask(
+                workspace_id=self.sources.workspace_id,
+                kind=JobType.SOURCE_PROCESSING.value,
+                target_id=job.id,
+                status=WorkflowTaskStatus.QUEUED,
+                stage="queued",
+                trace_id=uuid.uuid4().hex,
+                payload={"actor_id": str(self.user_id)},
+                available_at=datetime.now(UTC),
+            )
+        )
         return job
