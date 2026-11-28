@@ -90,3 +90,31 @@ def test_chat_client_retries_rate_limit_once_then_succeeds(
     assert result == {"ok": True}
     assert calls == 2
     assert client.last_attempt_count == 2
+
+
+def test_run_budget_counts_provider_usage_and_blocks_before_another_http_request(monkeypatch):
+    from app.ai.token_budget import ACTIVE_TOKEN_BUDGET, BudgetExceededError, TokenBudget
+
+    calls = []
+    def respond(payload):
+        calls.append(payload)
+        return {
+            "usage": {"prompt_tokens": 7, "completion_tokens": 5},
+            "choices": [{"message": {"content": '{"ok": true}'}}],
+        }
+
+    budget = TokenBudget(564)
+    client = BailianChatClient(BailianSettings(api_key="test-only", max_output_tokens=40))
+    monkeypatch.setattr(client, "_request_once", respond)
+    token = ACTIVE_TOKEN_BUDGET.set(budget)
+    try:
+        assert client._generate_json_sync("a", "b") == {"ok": True}
+        with pytest.raises(BudgetExceededError):
+            client._generate_json_sync("a", "b")
+    finally:
+        ACTIVE_TOKEN_BUDGET.reset(token)
+    assert len(calls) == 1
+    assert calls[0]["max_tokens"] == 40
+    assert budget.resource_usage()["prompt_tokens"] == 7
+    assert budget.resource_usage()["completion_tokens"] == 5
+    assert budget.resource_usage()["unconfirmed_tokens"] == 0

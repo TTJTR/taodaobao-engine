@@ -7,13 +7,18 @@ from pydantic import ValidationError
 from sqlalchemy import select, text
 
 from app.ai.embedding import EmbeddingProvider
+from app.ai.model_client import ModelClientError
+from app.ai.token_budget import ACTIVE_TOKEN_BUDGET, BudgetExceededError, TokenBudget
 from app.contracts.ai import AIEngine
-from app.core.errors import ErrorCode
+from app.core.config import settings
+from app.core.errors import AppError, ErrorCode
 from app.db.database import get_session_factory
 from app.db.models import (
     ClaimRecord,
+    CustomerProfile,
     MessageRole,
     ProcessStatus,
+    ProfileStatus,
     RetrievalSnapshotRecord,
     TrustAction,
     WorkflowTask,
@@ -27,10 +32,11 @@ from app.services.ai_payload_adapter import (
     normalize_solution_v2_result,
 )
 from app.services.ai_run_service import persist_last_ai_run
+from app.services.ai_harness import run_validated_generation
 from app.services.retrieval_service import RetrievalService
+from app.services.matrix_origin import current_matrix_origins, include_matrix_evidence
 from app.services.trust_gate import TrustPersistenceService, build_safe_solution
 
-SOLUTION_DEADLINE_SECONDS = 60
 logger = logging.getLogger(__name__)
 
 
@@ -52,10 +58,13 @@ async def run_solution_pipeline(
         if run is None or run.status == ProcessStatus.COMPLETED:
             await _finish_task(session, task)
             return
+        previous_usage = (run.retrieval_snapshot or {}).get("resource_usage")
+        budget = TokenBudget(previous=previous_usage)
+        token = ACTIVE_TOKEN_BUDGET.set(budget)
         try:
             now = datetime.now(UTC)
             run.status = ProcessStatus.RUNNING
-            run.deadline_at = run.deadline_at or now + timedelta(seconds=SOLUTION_DEADLINE_SECONDS)
+            run.deadline_at = run.deadline_at or now + timedelta(seconds=settings.solution_deadline_seconds)
             run.attempt_count += 1
             await _set_stage(session, run, task, "retrieving")
             if delay_seconds:
@@ -64,15 +73,25 @@ async def run_solution_pipeline(
             if request_message is None:
                 raise RuntimeError("request message is missing")
 
+            await _require_current_profile(session, workspace_id, run.profile_snapshot)
             solution_context = build_solution_context(request_message.content, run.profile_snapshot)
             external_context = (run.retrieval_snapshot or {}).get("external_context")
+            origins = []
             if external_context:
+                matrix = external_context.get("response_matrix") or {}
+                if matrix.get("id"):
+                    current = await current_matrix_origins(session, workspace_id, matrix["id"])
+                    origins = [origin for origin in matrix.get("approved_evidence", []) if origin in current]
+                    # Only approved, reproducible excerpts are offered for numeric commitments.
+                    matrix = {"id": matrix["id"], "approved_evidence": origins[:20]}
+                    external_context = {**external_context, "response_matrix": matrix}
                 solution_context["external_context"] = external_context
             solution_context.update(
                 {
                     "schema_version": "solution-v2",
                     "trace_id": run.trace_id,
                     "deadline_at": run.deadline_at.isoformat(),
+                    "trust_deadline_seconds": settings.solution_deadline_seconds,
                     "retry_budget": max(0, 3 - run.attempt_count),
                 }
             )
@@ -84,8 +103,6 @@ async def run_solution_pipeline(
             async with asyncio.timeout(remaining):
                 raw_snapshot = await RetrievalService(session, workspace_id).retrieve(
                     request_message.content,
-                    context=solution_context,
-                    ai_engine=ai_engine,
                     embedding_provider=embedding_provider,
                 )
             persist_last_ai_run(
@@ -97,10 +114,11 @@ async def run_solution_pipeline(
                 input_summary={"stage": "search_intent"},
                 trace_id=run.trace_id,
             )
+            if origins:
+                raw_snapshot = include_matrix_evidence(raw_snapshot, origins)
             ai_snapshot = normalize_retrieval_snapshot(raw_snapshot)
-            if external_context:
-                ai_snapshot["external_context"] = external_context
-            run.retrieval_snapshot = ai_snapshot
+            run.retrieval_snapshot = {**ai_snapshot, "external_context": external_context} if external_context else ai_snapshot
+            _persist_token_usage(run, budget)
             await _persist_retrieval_snapshot(
                 session,
                 workspace_id=workspace_id,
@@ -108,10 +126,21 @@ async def run_solution_pipeline(
                 raw_snapshot=raw_snapshot,
             )
             await _set_stage(session, run, task, "generating")
+            async def generate(feedback):
+                context = solution_context
+                if feedback:
+                    context = {
+                        **solution_context,
+                        "external_context": {
+                            **(solution_context.get("external_context") or {}),
+                            "output_repair": feedback,
+                        },
+                    }
+                return await ai_engine.generate_solution(context, ai_snapshot)
+
             async with asyncio.timeout(_remaining_seconds(run.deadline_at)):
-                candidate = await ai_engine.generate_solution(solution_context, ai_snapshot)
+                payload = await run_validated_generation(generate, _validate_candidate)
             await _set_stage(session, run, task, "verifying")
-            payload = SolutionV2Payload.model_validate(normalize_solution_v2_result(candidate))
             persist_last_ai_run(
                 session,
                 workspace_id,
@@ -123,8 +152,9 @@ async def run_solution_pipeline(
             )
 
             await _set_stage(session, run, task, "gating")
+            await _require_current_profile(session, workspace_id, run.profile_snapshot)
             decision = await TrustPersistenceService(session, workspace_id).persist_and_gate(
-                run, payload, raw_snapshot
+                run, payload, {**raw_snapshot, "external_context": external_context}
             )
             claims = list(
                 (
@@ -163,6 +193,7 @@ async def run_solution_pipeline(
                     content=run.display_text,
                     sequence=await messages.next_sequence(run.session_id),
                 )
+            _persist_token_usage(run, budget)
             await _finish_task(session, task)
             await session.commit()
         except Exception as exc:
@@ -177,6 +208,7 @@ async def run_solution_pipeline(
             task = await _get_task(session, workspace_id, task_id)
             if run is None:
                 return
+            _persist_token_usage(run, budget)
             error_code, retryable = _classify_error(exc, run.stage)
             run.status = ProcessStatus.FAILED
             run.stage = "failed"
@@ -192,6 +224,17 @@ async def run_solution_pipeline(
                 task.lease_owner = None
                 task.lease_expires_at = None
             await session.commit()
+
+        finally:
+            ACTIVE_TOKEN_BUDGET.reset(token)
+
+
+def _persist_token_usage(run, budget: TokenBudget) -> None:
+    usage = budget.resource_usage()
+    if usage["provider_requests"]:
+        run.retrieval_snapshot = {
+            **(run.retrieval_snapshot or {}), "resource_usage": usage,
+        }
 
 
 async def _set_stage(session, run, task, stage: str) -> None:
@@ -228,10 +271,14 @@ async def _persist_retrieval_snapshot(session, *, workspace_id, run, raw_snapsho
             item["source_id"]: item.get("source_version") for item in items
         },
         "permission_snapshot": {
-            item["source_id"]: {
-                "status": item.get("permission_status"),
-                "checked_at": item.get("permission_checked_at"),
-            }
+            item["source_id"]: (
+                {"import_scope": scope}
+                if (scope := (item.get("source_snapshot") or {}).get("import_scope"))
+                else {
+                    "status": item.get("permission_status"),
+                    "checked_at": item.get("permission_checked_at"),
+                }
+            )
             for item in items
         },
         "embedding_version": _embedding_version(raw_snapshot),
@@ -280,9 +327,49 @@ def _remaining_seconds(deadline_at: datetime) -> float:
     return remaining
 
 
+async def _require_current_profile(session, workspace_id, snapshot) -> None:
+    if not snapshot.get("id") or snapshot.get("version") is None:
+        return  # Historical runs predate the versioned snapshot contract.
+    current = (await session.execute(
+        select(CustomerProfile.status, CustomerProfile.version).where(
+            CustomerProfile.id == uuid.UUID(snapshot["id"]),
+            CustomerProfile.workspace_id == workspace_id,
+            CustomerProfile.is_deleted.is_(False),
+        )
+    )).one_or_none()
+    if current is None or current.status != ProfileStatus.CONFIRMED or current.version != snapshot["version"]:
+        raise AppError(ErrorCode.VALIDATION_FAILED, "客户画像已变化，请确认后重新创建方案", status_code=409)
+
+
+def _validate_candidate(candidate) -> SolutionV2Payload:
+    payload = SolutionV2Payload.model_validate(normalize_solution_v2_result(candidate))
+    sections = payload.solution.model_dump()
+    if not any(sections.get(name) for name in (
+        "requirement_understanding", "initial_recommendations", "pending_confirmations"
+    )):
+        raise ValueError("core solution sections must contain a requirement, recommendation or gap")
+    evidence = {item.evidence_key: item for item in payload.evidence}
+    for claim in payload.claims:
+        if claim.verification_status != "entailed":
+            continue
+        if claim.boundary not in {"enterprise_capability", "historical_fact"}:
+            continue
+        for key in claim.evidence_refs:
+            item = evidence[key]
+            if not (item.quote or "").strip() or not item.source_id.strip() or not item.source_version:
+                raise ValueError(f"claim {claim.claim_id}: supporting evidence requires quote, source and version")
+    return payload
+
+
 def _classify_error(exc: Exception, stage: str) -> tuple[ErrorCode, bool]:
+    if isinstance(exc, BudgetExceededError):
+        return ErrorCode.TOKEN_BUDGET_EXCEEDED, False
+    if isinstance(exc, AppError):
+        return exc.code, exc.retryable
     if isinstance(exc, ValidationError | ValueError):
         return ErrorCode.AI_OUTPUT_INVALID, False
+    if isinstance(exc, ModelClientError):
+        return ErrorCode.MODEL_TEMPORARILY_UNAVAILABLE, exc.retryable
     if isinstance(exc, TimeoutError):
         return (
             ErrorCode.VERIFIER_UNAVAILABLE

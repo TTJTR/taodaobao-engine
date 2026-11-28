@@ -28,6 +28,9 @@ class DocumentIR:
     parser_version: str
     schema_version: str = "document-ir-v1"
     warnings: tuple[str, ...] = ()
+    unreadable_pages: tuple[int, ...] = ()
+    page_count: int | None = None
+    image_pages: tuple[int, ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -35,6 +38,9 @@ class DocumentIR:
             "parser_name": self.parser_name,
             "parser_version": self.parser_version,
             "warnings": list(self.warnings),
+            "unreadable_pages": list(self.unreadable_pages),
+            "page_count": self.page_count,
+            "image_pages": list(self.image_pages),
             "nodes": [
                 {"text": node.text, "node_type": node.node_type, "location": node.location}
                 for node in self.nodes

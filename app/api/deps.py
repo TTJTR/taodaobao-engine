@@ -1,5 +1,4 @@
 import uuid
-from datetime import UTC, datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
@@ -24,7 +23,7 @@ from app.contracts.presentation import SlidePlanner
 from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
 from app.core.security import InvalidSessionError, SessionCodec
-from app.core.token_crypto import validate_live_token_encryption
+from app.core.token_crypto import TokenEncryptionError, validate_live_token_encryption
 from app.db.database import get_db
 from app.db.models import User
 from app.db.repositories import UserRepository
@@ -64,7 +63,10 @@ def get_feishu_adapter() -> FeishuAdapter:
             status_code=503,
             retryable=False,
         )
-    validate_live_token_encryption()
+    try:
+        validate_live_token_encryption()
+    except TokenEncryptionError as exc:
+        raise AppError(ErrorCode.PROVIDER_UNAVAILABLE, "飞书凭据加密配置无效", status_code=503) from exc
     return LiveFeishuAdapter(
         settings.feishu_app_id,
         settings.feishu_app_secret,
@@ -204,27 +206,6 @@ async def get_current_user(
             "登录用户不存在或已停用",
             status_code=401,
         )
-    if (
-        user.feishu_refresh_token
-        and user.feishu_token_expires_at
-        and user.feishu_token_expires_at <= datetime.now(UTC) + timedelta(seconds=60)
-    ):
-        # Resolve Feishu only after a valid session has been established. This
-        # preserves a truthful 401 for anonymous requests even when Feishu is
-        # intentionally unconfigured in an isolated test or offline runtime.
-        adapter = get_feishu_adapter()
-        try:
-            token = await adapter.refresh_access_token(user.feishu_refresh_token)
-        except Exception as exc:
-            raise AppError(
-                ErrorCode.FEISHU_AUTH_EXPIRED,
-                "飞书授权已过期，请重新授权",
-                status_code=401,
-            ) from exc
-        user.feishu_access_token = token.access_token
-        user.feishu_refresh_token = token.refresh_token
-        user.feishu_token_expires_at = token.expires_at
-        await session.commit()
     return user
 
 

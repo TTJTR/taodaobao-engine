@@ -108,3 +108,35 @@ async def test_create_turn_freezes_explicit_external_context(
 
     assert run.retrieval_snapshot == {"external_context": context}
     assert run.intelligence_snapshot_id == snapshot_id
+
+@pytest.mark.asyncio
+async def test_unconfirmed_profile_can_explore_but_cannot_queue_solution(monkeypatch):
+    workspace_id, profile_id, user_id = [uuid.uuid4() for _ in range(3)]
+    db = SimpleNamespace(add=Mock(), commit=AsyncMock(), refresh=AsyncMock(), execute=AsyncMock())
+    service = module.SessionService(db, workspace_id, user_id)
+    service.sessions = EntityRepository(Session, workspace_id)
+    service.messages = EntityRepository(Message, workspace_id)
+    service.messages.next_sequence = AsyncMock(return_value=1)
+    service.profiles = SimpleNamespace(get=AsyncMock(return_value=SimpleNamespace(
+        status=ProfileStatus.PENDING_CONFIRMATION,
+        profile={"goals": ["pilot"]},
+    )))
+    retrieve = AsyncMock(return_value={"experiences": [
+        {"id": "example", "source_title": "Pilot case", "data": {}},
+    ]})
+    monkeypatch.setattr(module.RetrievalService, "retrieve", retrieve)
+    monkeypatch.setattr(module, "get_embedding_provider", lambda: None)
+
+    chat = await service.create(profile_id, "Exploration")
+    result = await service.explore(chat.id, "Need a pilot")
+    assert result["mode"] == "explore"
+    assert result["cases"][0]["id"] == "example"
+    assert len(result["questions"]) == 2
+    messages = list(service.messages.entities.values())
+    assert [item.role.value for item in messages] == ["user", "assistant"]
+    assert all(item.solution_run_id is None for item in messages)
+    with pytest.raises(module.AppError) as exc:
+        await service.create_turn(chat.id, "Generate a formal plan")
+    assert exc.value.status_code == 409
+    assert len(service.messages.entities) == 2
+    db.add.assert_not_called()

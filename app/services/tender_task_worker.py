@@ -108,11 +108,26 @@ async def run_tender_parse_task(
                 **task.payload,
                 "parse_version_id": str(parsed.id),
                 "requirement_count": parsed.resource_usage.get("requirement_count", 0),
+                "unreadable_pages": (parsed.document_ir or {}).get("unreadable_pages", []),
+                "page_count": (parsed.document_ir or {}).get("page_count"),
             }
             task.finished_at = datetime.now(UTC)
             task.error_code = None
             task.error_summary = None
             tender.status = "ready"
+            count = task.payload["page_count"]
+            skipped = task.payload["unreadable_pages"]
+            task.payload["coverage_status"] = (
+                "unknown" if count is None else
+                "unreadable" if len(skipped) == count else
+                "partial" if skipped else "complete"
+            )
+            if task.payload["coverage_status"] == "unreadable":
+                tender.status = "failed"
+                task.status = WorkflowTaskStatus.FAILED
+                task.stage = "failed"
+                task.error_code = ErrorCode.TENDER_PARSE_FAILED.value
+                task.error_summary = "PDF has no readable pages"
         except Exception as exc:
             await session.rollback()
             task = await session.scalar(

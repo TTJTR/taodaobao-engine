@@ -4,6 +4,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
 from app.db.models import (
     ClaimEvidenceLink,
@@ -15,8 +16,6 @@ from app.db.models import (
     ProcessStatus,
     SolutionRun,
     Source,
-    SourceFreshness,
-    SourceStatus,
     TrustAction,
     TrustDecisionRecord,
     VerificationLabel,
@@ -24,6 +23,8 @@ from app.db.models import (
     WorkflowTaskStatus,
 )
 from app.schemas.trust import TrustReviewRequest
+from app.services.matrix_origin import claim_origin_is_current, requires_matrix_origin
+from app.services.evidence_source_eligibility import evidence_source_is_current
 from app.services.trust_gate import GATE_POLICY_VERSION, THRESHOLD_VERSION
 
 
@@ -134,6 +135,12 @@ class SolutionTrustService:
                     "risk_level": item.risk_level,
                     "verification_status": item.verification_status.value,
                     "released": item.released,
+                    "matrix_origin": (
+                        item.matrix_origin
+                        if getattr(item, "matrix_origin", None) and await claim_origin_is_current(
+                            self.session, self.workspace_id, item
+                        ) else None
+                    ),
                 }
                 for item in claims
             ],
@@ -148,6 +155,7 @@ class SolutionTrustService:
                     "location": (
                         item.location if _evidence_still_visible(item, current_sources) else None
                     ),
+                    "available": _evidence_still_visible(item, current_sources),
                     "permission_status": (
                         "granted" if _evidence_still_visible(item, current_sources) else "revoked"
                     ),
@@ -218,7 +226,14 @@ class SolutionTrustService:
             action = TrustAction.REVIEW
 
         if action in {TrustAction.RELEASE, TrustAction.DOWNGRADE}:
+            matrix = ((getattr(run, "retrieval_snapshot", None) or {}).get("external_context") or {}).get(
+                "response_matrix"
+            )
             for claim in claims:
+                if matrix and requires_matrix_origin(claim.boundary, claim.claim_text):
+                    if not await claim_origin_is_current(self.session, self.workspace_id, claim):
+                        claim.released = False
+                        continue
                 claim.released = claim.claim_key not in delete_ids | downgrade_ids and (
                     claim.verification_status == VerificationLabel.ENTAILED
                     or claim.boundary == "pending_confirmation"
@@ -311,7 +326,7 @@ class SolutionTrustService:
         run.error_code = None
         run.retryable = False
         run.completed_at = None
-        run.deadline_at = datetime.now(UTC) + timedelta(seconds=60)
+        run.deadline_at = datetime.now(UTC) + timedelta(seconds=settings.solution_deadline_seconds)
         task.deadline_at = run.deadline_at
 
     async def _latest_claims(self, run_id: uuid.UUID) -> list[ClaimRecord]:
@@ -366,11 +381,4 @@ def _evidence_still_visible(
     evidence: EvidenceRecord, current_sources: dict[uuid.UUID, Source]
 ) -> bool:
     source = current_sources.get(evidence.source_id)
-    return bool(
-        source
-        and evidence.permission_status == "granted"
-        and source.status == SourceStatus.COMPLETED
-        and source.freshness_status == SourceFreshness.CURRENT
-        and source.content_version == evidence.source_version
-        and evidence.reviewed_source_version == source.content_version
-    )
+    return evidence_source_is_current(evidence, source)

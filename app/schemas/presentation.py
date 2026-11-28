@@ -34,6 +34,7 @@ class FactAtom(FrozenDomainModel):
     boundary: str = Field(min_length=1, max_length=64)
     evidence: tuple[LedgerEvidence, ...] = Field(min_length=1)
     allowed_labels: tuple[str, ...] = ()
+    matrix_origin: dict | None = None
 
 
 class FactLedger(FrozenDomainModel):

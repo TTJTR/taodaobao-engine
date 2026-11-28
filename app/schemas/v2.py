@@ -173,6 +173,7 @@ class SplitTenderRequirementRequest(BaseModel):
 
 
 class CreateResponseMatrixRequest(BaseModel):
+    evaluation_mode: bool = False
     experience_ids: list[uuid.UUID] = Field(default_factory=list, max_length=100)
     capability_ids: list[uuid.UUID] = Field(default_factory=list, max_length=100)
     intelligence_snapshot_id: uuid.UUID | None = None

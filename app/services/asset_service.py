@@ -1,10 +1,12 @@
+import hashlib
+import os
 import uuid
 from datetime import UTC, datetime
 from typing import Generic, TypeVar
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from app.ai.embedding import AssetType, EmbeddingProvider
+from app.ai.embedding import DEFAULT_MAX_TEXT_CHARACTERS, AssetType, EmbeddingProvider
 from app.core.errors import AppError, ErrorCode
 from app.db.models import (
     Capability,
@@ -72,7 +74,13 @@ class AssetService(Generic[AssetT]):
 
     async def update(self, asset_id: uuid.UUID, data: dict) -> AssetT:
         asset = await self.get(asset_id)
-        asset.data = data
+        provenance = {
+            field: asset.data[field]
+            for field in ("source_id", "source_quote", "source_anchor", "source_quote_sha256",
+                          "source_passages", "source_chunk", "evidence_status")
+            if field in asset.data
+        }
+        asset.data = {**data, **provenance}
         if asset.review_status == ReviewStatus.VERIFIED:
             asset.review_status = ReviewStatus.PENDING_REVIEW
             asset.embedding_ready = False
@@ -127,10 +135,28 @@ class AssetService(Generic[AssetT]):
                 "原文已更新、无权限或已删除，不能通过审核",
                 status_code=409,
             )
+        passages = asset.data.get("source_passages") or []
+        if passages and any(
+            entry["source_version"] != source.content_version
+            or entry["quote"] not in (source.content or "")
+            or hashlib.sha256(entry["quote"].encode("utf8")).hexdigest() != entry["quote_sha256"]
+            for entry in passages
+        ):
+            raise AppError(ErrorCode.VALIDATION_FAILED, "经验原文证据已变化，请重新抽取后审核", status_code=409)
         embedding_text = str(
-            asset.data.get("embedding_text")
-            or "。".join(str(asset.data[field]) for field in self.required_fields)
+            asset.data.get("source_chunk")
+            or asset.data.get("embedding_text")
+            or "。".join(str(value) for value in [
+                asset.data.get("result"), *(asset.data[field] for field in self.required_fields)
+            ] if value)
         )
+        if self.asset_type == AssetType.EXPERIENCE and passages:
+            limit = int(os.getenv("EMBEDDING_MAX_TEXT_CHARACTERS", str(DEFAULT_MAX_TEXT_CHARACTERS)))
+            # Keep the index input bounded. The complete approved draft and quotes remain in the asset.
+            priority = "\n".join(str(value) for value in (
+                asset.data.get("name"), asset.data.get("source_quote"), asset.data.get("result")
+            ) if value)
+            embedding_text = f"{priority}\n{embedding_text}"[:limit]
         embedded = await self.embedding_provider.embed(embedding_text, self.asset_type)
         if embedded.dimension != 1024:
             raise AppError(ErrorCode.INTERNAL_ERROR, "Embedding维度必须为1024", status_code=500)

@@ -163,6 +163,7 @@ def test_metadata_contains_core_and_idempotency_tables() -> None:
         "users",
         "workspace_model_connections",
         "sources",
+        "source_chunk_checkpoints",
         "customer_profiles",
         "customer_profile_versions",
         "experiences",

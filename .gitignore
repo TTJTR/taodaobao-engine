@@ -26,6 +26,19 @@ node_modules/
 /backups/
 examples/**/result.json
 evals/latest_report.json
+/artifacts/
+/uploads/
+*.dump
+*.sqlite
+*.sqlite3
+*.db
+*.pem
+*.key
+
+# Keep only the public fixture provenance manifest in Git.
+/eval_fixtures/real_public/*
+!/eval_fixtures/real_public/SOURCES.md
+/*.pdf
 
 # Local project planning and private source material
 /需求详细信息.txt
@@ -35,6 +48,8 @@ evals/latest_report.json
 /淘到宝引擎V0.5_后端与AI_Harness需求文档.md
 /AI服务交接说明.md
 /开发文档molly.md
+/doc_m[0-9]*.md
+/study_guide.md
 
 # Local PostgreSQL runtime and credentials
 /.local/

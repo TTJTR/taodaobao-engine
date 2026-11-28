@@ -1,3 +1,4 @@
+import asyncio
 import base64
 import hashlib
 import io
@@ -7,6 +8,7 @@ import re
 import uuid
 import zipfile
 from copy import deepcopy
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -15,10 +17,12 @@ from defusedxml import ElementTree
 from pydantic import BaseModel, ConfigDict, Field
 from pypdf import PdfReader
 from sqlalchemy import func, select
-from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
 
+from app.ai.token_budget import ACTIVE_TOKEN_BUDGET, BudgetExceededError, TokenBudget
 from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
+from app.db.database import create_session_factory
 from app.db.models import (
     Capability,
     CustomerProfile,
@@ -34,6 +38,7 @@ from app.db.models import (
     ReviewStatus,
     Source,
     SourceFreshness,
+    SourceStatus,
     TenderDocument,
     TenderParseStatus,
     TenderParseVersion,
@@ -43,11 +48,31 @@ from app.db.models import (
     WorkflowTask,
     WorkflowTaskStatus,
 )
-from app.services.retrieval_service import RetrievalService
+from app.services.matrix_origin import current_matrix_origins
+from app.services.matrix_verification import (
+    qualitative_points, recovery_metrics, verify_qualitative_with_model, verify_requirement, verify_with_model,
+)
+from app.services.retrieval_service import RetrievalService, is_administrative_clause
 from app.services.tender_parse_worker import read_and_validate_tender_source
 
 MAX_FILE_BYTES = 5 * 1024 * 1024
 MAX_ARCHIVE_UNCOMPRESSED = 30 * 1024 * 1024
+
+
+@dataclass(frozen=True)
+class MatrixClause:
+    id: uuid.UUID
+    text: str
+    version: int
+
+
+@dataclass(frozen=True)
+class MatrixSource:
+    id: uuid.UUID
+    content: str | None
+    content_version: int
+
+
 SUPPORTED_MIME = {
     "application/pdf": "pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document": "docx",
@@ -113,16 +138,24 @@ def _requirement_category(text_value: str) -> str:
 
 def _extract_requirement_metrics(text_value: str) -> list[dict[str, str]]:
     patterns = (
-        ("date", r"\d{4}[年/-]\d{1,2}(?:[月/-]\d{1,2}日?)?"),
+        ("date", r"(?<!\d)\d{4}\s*年\s*\d{1,2}\s*月(?:\s*\d{1,2}\s*日)?|(?<!\d)\d{4}[-/]\d{1,2}(?:[-/]\d{1,2})?"),
         ("duration", r"\d+(?:\.\d+)?\s*(?:个?工作日|日内|天|周|个月|月|年)"),
         ("amount", r"\d+(?:\.\d+)?\s*(?:万元|亿元|元)"),
         ("percentage", r"\d+(?:\.\d+)?\s*%"),
         ("performance", r"\d+(?:\.\d+)?\s*(?:万)?(?:并发|QPS|TPS|ms|毫秒|秒)"),
     )
-    metrics = []
+    metrics = [
+        {"type": name.lower(), "value": metric.value, "unit": metric.unit, "operator": metric.operator}
+        for name, metric in recovery_metrics(text_value).items() if metric.value is not None
+    ]
     seen = set()
+    date_spans = [match.span() for match in re.finditer(patterns[0][1], text_value)]
     for metric_type, pattern in patterns:
         for match in re.finditer(pattern, text_value, re.I):
+            if metric_type == "duration" and any(
+                match.start() < end and start < match.end() for start, end in date_spans
+            ):
+                continue
             value = match.group(0).strip()
             key = (metric_type, value)
             if key not in seen:
@@ -308,6 +341,15 @@ def _persist_tender_artifact(
     return destination
 
 
+def _technical_priority(requirement):
+    metrics = getattr(requirement, "metrics", None) or _extract_requirement_metrics(
+        requirement.requirement_text
+    )
+    measurable = any(metric.get("type") in {"performance", "percentage", "rpo", "rto"} for metric in metrics)
+    technical = getattr(requirement, "category", None) in {"technical", "performance", "security"}
+    return (not measurable, not technical)
+
+
 class TenderService:
     def __init__(self, session: AsyncSession, workspace_id: uuid.UUID, user_id: uuid.UUID) -> None:
         self.session = session
@@ -473,8 +515,10 @@ class TenderService:
     async def get_tender(self, tender_id: uuid.UUID) -> TenderDocument:
         return await self._get(TenderDocument, tender_id)
 
-    async def queue_parse(self, tender_id: uuid.UUID, raw_artifact_id: uuid.UUID) -> WorkflowTask:
-        await self.get_tender(tender_id)
+    async def queue_parse(
+        self, tender_id: uuid.UUID, raw_artifact_id: uuid.UUID, *, reparse: bool = False
+    ) -> WorkflowTask:
+        tender = await self.get_tender(tender_id)
         artifact = await self._get(RawArtifact, raw_artifact_id)
         if not artifact.storage_uri:
             raise AppError(
@@ -487,7 +531,7 @@ class TenderService:
                 WorkflowTask.kind == "tender_parse",
                 WorkflowTask.target_id == tender_id,
                 *self._filters(WorkflowTask),
-            )
+            ).with_for_update()
         )
         if task is None:
             task = WorkflowTask(
@@ -510,6 +554,21 @@ class TenderService:
                 "该招标文件已有其他制品的解析任务",
                 status_code=409,
             )
+        elif reparse:
+            if task.status not in {WorkflowTaskStatus.COMPLETED, WorkflowTaskStatus.FAILED}:
+                raise AppError(ErrorCode.VALIDATION_FAILED, "解析任务正在运行", status_code=409)
+            now = datetime.now(UTC)
+            task.status = WorkflowTaskStatus.QUEUED
+            task.stage = "queued"
+            task.payload = {"raw_artifact_id": str(artifact.id)}
+            task.trace_id = str(uuid.uuid4())
+            task.attempt_count = 0
+            task.available_at = now
+            task.deadline_at = now + timedelta(hours=1)
+            task.finished_at = None
+            task.error_code = None
+            task.error_summary = None
+            tender.status = "uploaded"
         await self.session.commit()
         await self.session.refresh(task)
         return task
@@ -551,6 +610,7 @@ class TenderService:
         return row
 
     async def confirm_requirement(self, tender_id, requirement_id, expected_version):
+        await self._require_parse_coverage(await self.get_tender(tender_id))
         row = await self._locked_requirement(tender_id, requirement_id)
         self._check_requirement_version(row, expected_version)
         await self._ensure_requirement_snapshot(row)
@@ -745,9 +805,24 @@ class TenderService:
                 status_code=409,
             )
 
-    async def breakdown_requirements(self, tender_id: uuid.UUID) -> list[TenderRequirement]:
-        await self.get_tender(tender_id)
-        parsed = await self.session.scalar(
+    def _coverage(self, parsed) -> dict:
+        data = (parsed.document_ir or {}) if parsed is not None else {}
+        pages = data.get("unreadable_pages", [])
+        total = data.get("page_count")
+        status = "unknown"
+        if total:
+            status = "unreadable" if len(pages) == total else "partial" if pages else "complete"
+        acknowledgment = (parsed.resource_usage or {}).get("coverage_ack") if parsed else None
+        return {
+            "parse_version_id": str(parsed.id) if parsed else None,
+            "unreadable_pages": pages,
+            "page_count": total,
+            "coverage_status": status,
+            "acknowledged": bool(acknowledgment),
+        }
+
+    async def _latest_parse(self, tender_id, *, lock: bool = False):
+        statement = (
             select(TenderParseVersion)
             .where(
                 TenderParseVersion.tender_id == tender_id,
@@ -758,6 +833,53 @@ class TenderService:
             .order_by(TenderParseVersion.version.desc())
             .limit(1)
         )
+        return await self.session.scalar(statement.with_for_update() if lock else statement)
+
+    async def parse_coverage(self, tender) -> dict | None:
+        if tender.source_mime_type != "application/pdf":
+            return None
+        return self._coverage(await self._latest_parse(tender.id))
+
+    async def acknowledge_parse_coverage(self, tender_id, parse_version_id) -> dict:
+        tender = await self.get_tender(tender_id)
+        parsed = await self._latest_parse(tender_id, lock=True)
+        coverage = self._coverage(parsed)
+        if (
+            tender.status != "ready"
+            or parsed is None
+            or parsed.id != parse_version_id
+            or coverage["coverage_status"] != "partial"
+        ):
+            raise AppError(ErrorCode.VALIDATION_FAILED, "解析版本不可确认，请刷新", status_code=409)
+        parsed.resource_usage = {
+            **(parsed.resource_usage or {}),
+            "coverage_ack": {
+                "actor_id": str(self.user_id),
+                "acknowledged_at": datetime.now(UTC).isoformat(),
+                "reviewed_pages": coverage["unreadable_pages"],
+            },
+        }
+        coverage["acknowledged"] = True
+        await self.session.commit()
+        return coverage
+
+    async def _require_parse_coverage(self, tender) -> None:
+        if getattr(tender, "source_mime_type", None) != "application/pdf":
+            return
+        coverage = self._coverage(await self._latest_parse(tender.id, lock=True))
+        if tender.status != "ready" or (
+            coverage["coverage_status"] != "complete"
+            and not (coverage["coverage_status"] == "partial" and coverage["acknowledged"])
+        ):
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED,
+                "请确认 PDF 未读页或重新解析后再继续",
+                status_code=409,
+            )
+
+    async def breakdown_requirements(self, tender_id: uuid.UUID) -> list[TenderRequirement]:
+        await self.get_tender(tender_id)
+        parsed = await self._latest_parse(tender_id)
         if parsed is None or not parsed.document_ir:
             raise AppError(
                 ErrorCode.TENDER_REQUIREMENT_EMPTY,
@@ -822,9 +944,21 @@ class TenderService:
         experience_ids: list[uuid.UUID],
         capability_ids: list[uuid.UUID],
         intelligence_snapshot_id: uuid.UUID | None,
+        *, embedding_provider=None, ai_engine=None, evaluation_mode: bool = False,
+        evaluation_requirement_ids: set[uuid.UUID] | None = None,
     ) -> ResponseMatrix:
-        await self.get_tender(tender_id)
+        await self._require_parse_coverage(await self.get_tender(tender_id))
         requirements = await self.list_requirements(tender_id)
+        total = len(requirements)
+        evaluation_mode = evaluation_mode or settings.phase2_eval_mode
+        if evaluation_requirement_ids is not None:
+            if (not evaluation_mode or not 1 <= len(evaluation_requirement_ids) <= 20
+                    or not evaluation_requirement_ids <= {row.id for row in requirements}):
+                raise AppError(ErrorCode.VALIDATION_FAILED, "无效的隔离评测条款范围", status_code=422)
+            requirements = [row for row in requirements if row.id in evaluation_requirement_ids]
+        if evaluation_mode:
+            selected_ids = {row.id for row in sorted(requirements, key=_technical_priority)[:20]}
+            requirements = [row for row in requirements if row.id in selected_ids]
         evidence = await self._load_internal_evidence(experience_ids, capability_ids)
         intelligence = None
         if intelligence_snapshot_id:
@@ -847,55 +981,128 @@ class TenderService:
         )
         self.session.add(matrix)
         await self.session.flush()
-        for requirement in requirements:
-            retrieved = await RetrievalService(self.session, self.workspace_id).retrieve(
-                requirement.requirement_text
+        budget = TokenBudget()
+        token = ACTIVE_TOKEN_BUDGET.set(budget)
+        try:
+            clauses = [MatrixClause(row.id, row.requirement_text, row.version) for row in requirements]
+            bind = getattr(self.session, "bind", None)
+            factory = create_session_factory(bind) if isinstance(bind, AsyncEngine) else None
+            concurrency = settings.matrix_verify_concurrency if factory is not None else 1
+            results, stopped = await self._verify_matrix_clauses(
+                clauses, evidence, embedding_provider, ai_engine, factory, concurrency
             )
-            automatic = [{"type": "experience", **item} for item in retrieved["experiences"]] + [
-                {"type": "capability", **item} for item in retrieved["capabilities"]
-            ]
-            matched = self._match_evidence(requirement.requirement_text, [*evidence, *automatic])
-            exp_links = [_evidence_link(row) for row in matched if row["type"] == "experience"]
-            cap_links = [_evidence_link(row) for row in matched if row["type"] == "capability"]
-            external_links = (
-                [{"snapshot_id": str(intelligence.id), "boundary": "external_context_only"}]
-                if intelligence
-                else []
-            )
-            if matched:
-                status = ResponseEvidenceStatus.SUPPORTED
-                response = (
-                    "基于已校验企业资料，可以响应本项要求；正式承诺范围以所附证据和人工审核为准。"
-                )
-                risks: list[str] = []
-                risk_flags: list[str] = []
+        finally:
+            ACTIVE_TOKEN_BUDGET.reset(token)
+        stop_reason = ErrorCode.TOKEN_BUDGET_EXCEEDED.value if stopped else None
+        if stopped:
+            matrix.status = "budget_exceeded"
+        external_links = ([{"snapshot_id": str(intelligence.id), "boundary": "external_context_only"}]
+                          if intelligence else [])
+        for clause in clauses:
+            if clause.id not in results:
+                continue
+            verification, matched = results[clause.id]
+            status = {
+                "supported": ResponseEvidenceStatus.SUPPORTED,
+                "insufficient": ResponseEvidenceStatus.PARTIALLY_SUPPORTED,
+                "conflicting": ResponseEvidenceStatus.CONFLICTED,
+                "no_evidence": ResponseEvidenceStatus.MISSING_EVIDENCE,
+            }[verification.state]
+            if verification.state == "supported":
+                response = "内部原文支持已核验要求，正式承诺仍需审核。"
+                risks, risk_flags = [], []
             else:
-                status = ResponseEvidenceStatus.MISSING_EVIDENCE
-                response = "当前未找到可用的企业经验或原子能力依据，暂不作能力承诺。"
-                risks = ["缺少企业内部依据，需要补充材料或人工确认"]
-                risk_flags = ["missing_evidence"]
-            self.session.add(
-                ResponseMatrixItem(
-                    workspace_id=self.workspace_id,
-                    matrix_id=matrix.id,
-                    requirement_id=requirement.id,
-                    response_text=response,
-                    ai_draft=response,
-                    current_answer=response,
-                    evidence_status=status,
-                    evidence_refs=matched,
-                    risks=risks,
-                    internal_exp_links=exp_links,
-                    internal_cap_links=cap_links,
-                    external_ctx_links=external_links,
-                    risk_flags=risk_flags,
-                    review_status="pending",
-                    version=1,
-                )
-            )
+                response = "当前证据不足，暂不作能力承诺。请核对要求和来源。"
+                risks = [response]
+                risk_flags = ["missing_evidence" if verification.state == "no_evidence" else verification.state]
+            self.session.add(ResponseMatrixItem(
+                workspace_id=self.workspace_id, matrix_id=matrix.id, requirement_id=clause.id,
+                response_text=response, ai_draft=response, current_answer=response, evidence_status=status,
+                verification=verification.model_dump(mode="json"), evidence_refs=matched, risks=risks,
+                internal_exp_links=[_evidence_link(row) for row in matched if row["type"] == "experience"],
+                internal_cap_links=[_evidence_link(row) for row in matched if row["type"] == "capability"],
+                external_ctx_links=external_links, risk_flags=risk_flags, review_status="pending", version=1,
+            ))
+        matrix.evidence_snapshot = {
+            **snapshot,
+            "resource_usage": budget.resource_usage(),
+            "processing": {
+                "total": total, "selected": len(requirements), "processed": len(results),
+                "evaluation_mode": evaluation_mode, "stop_reason": stop_reason,
+            },
+        }
         await self.session.commit()
         await self.session.refresh(matrix)
         return matrix
+
+    async def _verify_matrix_clauses(self, clauses, evidence, embedding_provider, ai_engine, factory, concurrency):
+        remaining = iter(clauses)
+        results = {}
+        stopped = False
+        budget = ACTIVE_TOKEN_BUDGET.get()
+
+        async def worker():
+            nonlocal stopped
+            while not stopped and not (budget and budget.exhausted):
+                clause = next(remaining, None)
+                if clause is None:
+                    return
+                try:
+                    if factory is None:
+                        matched, sources = await self._matrix_inputs(clause.text, evidence, embedding_provider)
+                    else:
+                        async with factory() as reader:
+                            service = TenderService(reader, self.workspace_id, self.user_id)
+                            matched, sources = await service._matrix_inputs(clause.text, evidence, embedding_provider)
+                    verification = verify_requirement(clause.text, clause.version, sources)
+                    if ai_engine is not None and verification.state != "no_evidence":
+                        points = qualitative_points(clause.text)
+                        if points and hasattr(ai_engine, "verify_matrix_capabilities"):
+                            verification = await verify_qualitative_with_model(ai_engine, verification, sources, points)
+                        elif verification.evidence:
+                            verification = await verify_with_model(ai_engine, verification)
+                    results[clause.id] = (verification, matched)
+                except BudgetExceededError:
+                    stopped = True
+
+        async with asyncio.TaskGroup() as workers:
+            for _ in range(min(concurrency, len(clauses))):
+                workers.create_task(worker())
+        return results, stopped or bool(budget and budget.exhausted)
+
+    async def _matrix_inputs(self, text, evidence, embedding_provider):
+        if is_administrative_clause(text):
+            return [], []
+        automatic = await RetrievalService(self.session, self.workspace_id).matrix_candidates(text, embedding_provider)
+        explicit = self._match_evidence(text, evidence)
+        matched = list({(row["type"], row["id"]): row for row in [*automatic, *explicit]}.values())
+        sources = await self._sources_for_candidates(matched)
+        return matched, [(row, MatrixSource(source.id, source.content, source.content_version) if source else None)
+                         for row, source in sources]
+
+    async def _sources_for_candidates(self, candidates: list[dict]) -> list[tuple[dict, Source | None]]:
+        if not candidates:
+            return []
+        sources = {
+            str(source.id): source
+            for source in await self.session.scalars(
+                select(Source).where(
+                    Source.id.in_({uuid.UUID(row["source_id"]) for row in candidates}),
+                    *self._filters(Source),
+                    Source.status == SourceStatus.COMPLETED,
+                    Source.freshness_status == SourceFreshness.CURRENT,
+                )
+            )
+        }
+        result = []
+        for row in candidates:
+            source = sources.get(row["source_id"])
+            version = row.get("reviewed_source_version")
+            if version is None:
+                version = (row.get("source_snapshot") or {}).get("reviewed_version")
+            current = source if source and str(source.content_version) == str(version) else None
+            result.append((row, current))
+        return result
 
     async def get_matrix(
         self, matrix_id: uuid.UUID
@@ -904,10 +1111,11 @@ class TenderService:
         items = list(
             await self.session.scalars(
                 select(ResponseMatrixItem)
+                .join(TenderRequirement, TenderRequirement.id == ResponseMatrixItem.requirement_id)
                 .where(
                     ResponseMatrixItem.matrix_id == matrix_id, *self._filters(ResponseMatrixItem)
                 )
-                .order_by(ResponseMatrixItem.created_at)
+                .order_by(TenderRequirement.sequence, ResponseMatrixItem.created_at, ResponseMatrixItem.id)
             )
         )
         return matrix, items
@@ -1026,6 +1234,7 @@ class TenderService:
             raise AppError(ErrorCode.VALIDATION_FAILED, "响应项不属于该矩阵", status_code=409)
         self._check_version(item, expected_version)
         self._validate_review_action(item, action, current_answer)
+        await self._validate_current_approval(item, action, current_answer)
         await self._snapshot_item(item, action)
         if current_answer is not None:
             item.current_answer = current_answer
@@ -1077,6 +1286,7 @@ class TenderService:
             for item in items:
                 self._check_version(item, expected_versions[str(item.id)])
                 self._validate_review_action(item, action, None)
+                await self._validate_current_approval(item, action, None)
         except AppError:
             await self.session.rollback()
             raise
@@ -1138,6 +1348,7 @@ class TenderService:
                     "ai_draft": item.ai_draft,
                     "current_answer": item.current_answer,
                     "evidence_status": item.evidence_status.value,
+                    "verification": getattr(item, "verification", None),
                     "evidence_refs": item.evidence_refs,
                     "risks": item.risks,
                     "internal_exp_links": item.internal_exp_links,
@@ -1167,10 +1378,30 @@ class TenderService:
                 "编辑后接受必须提供响应正文",
                 status_code=422,
             )
-        if action in {"approve", "edit_and_approve"} and "missing_evidence" in item.risk_flags:
+        if action in {"approve", "edit_and_approve"} and (
+            (getattr(item, "verification", None) or {}).get("state") != "supported"
+            or "missing_evidence" in item.risk_flags
+        ):
             raise AppError(
                 ErrorCode.RESPONSE_EVIDENCE_INVALID,
                 "无企业依据的响应项不能审核为可承诺",
+                status_code=409,
+            )
+
+    async def _validate_current_approval(self, item, action, current_answer) -> None:
+        if action not in {"approve", "edit_and_approve"}:
+            return
+        origins = await current_matrix_origins(
+            self.session, self.workspace_id, item.matrix_id, review_item_id=item.id
+        )
+        answer = current_answer if current_answer is not None else item.current_answer
+        if not origins or (
+            re.search(r"[0-9]", answer or "")
+            and not any(answer.strip() == origin["slice"]["quote"] for origin in origins)
+        ):
+            raise AppError(
+                ErrorCode.RESPONSE_EVIDENCE_INVALID,
+                "核验依据已失效，或答复中的指标与原文未逐字匹配",
                 status_code=409,
             )
 
@@ -1197,6 +1428,7 @@ class TenderService:
                         model.embedding_ready.is_(True),
                         Source.workspace_id == self.workspace_id,
                         Source.is_deleted.is_(False),
+                        Source.status == SourceStatus.COMPLETED,
                         Source.freshness_status == SourceFreshness.CURRENT,
                         model.source_version_at_review == Source.content_version,
                     )
@@ -1225,11 +1457,10 @@ class TenderService:
                             "reviewed_version": row.source_version_at_review,
                             "review_status": row.review_status.value,
                             "freshness": source.freshness_status.value,
-                            "permission_status": "allowed",
+                            "import_scope": "workspace_shared",
                             "available": True,
-                            "permission_checked_at": source.permission_checked_at.isoformat()
-                            if source.permission_checked_at
-                            else None,
+                            "imported_by_id": str(source.imported_by_id),
+                            "source_created_at": source.created_at.isoformat() if source.created_at else None,
                             "source_updated_at": source.source_updated_at.isoformat()
                             if source.source_updated_at
                             else None,

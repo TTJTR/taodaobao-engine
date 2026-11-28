@@ -45,7 +45,10 @@ from app.schemas.presentations import (
     UpdatePresentationBlockRequest,
     UpdateStyleProfileRequest,
 )
-
+from app.services.evidence_source_eligibility import (
+    current_evidence_source_conditions,
+    evidence_source_is_current,
+)
 
 class PresentationService:
     def __init__(
@@ -747,10 +750,12 @@ class PresentationService:
         evidence = list(
             (
                 await self.session.scalars(
-                    select(EvidenceRecord).where(
+                    select(EvidenceRecord)
+                    .join(Source, Source.id == EvidenceRecord.source_id)
+                    .where(
                         EvidenceRecord.workspace_id == self.workspace_id,
                         EvidenceRecord.id.in_(evidence_ids),
-                        EvidenceRecord.permission_status == "granted",
+                        *current_evidence_source_conditions(),
                         EvidenceRecord.is_deleted.is_(False),
                     )
                 )
@@ -931,14 +936,10 @@ class PresentationService:
             ):
                 raise AppError(
                     ErrorCode.EVIDENCE_PERMISSION_REVOKED,
-                    "演示稿证据来源权限已失效",
+                    "演示稿证据来源不可复用",
                     status_code=409,
                 )
-            if (
-                source.freshness_status != SourceFreshness.CURRENT
-                or source.content_version != item.source_version
-                or item.reviewed_source_version != source.content_version
-            ):
+            if not evidence_source_is_current(item, source):
                 raise AppError(
                     ErrorCode.EVIDENCE_VERSION_STALE,
                     "演示稿证据来源版本已变化",

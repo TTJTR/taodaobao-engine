@@ -10,6 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from app.ai.runtime import ACTIVE_TRUST_BUDGET
+from app.ai.token_budget import ACTIVE_TOKEN_BUDGET, TokenBudget
 
 BAILIAN_BEIJING_BASE_URL = "https://dashscope.aliyuncs.com/compatible-mode/v1"
 
@@ -48,10 +49,11 @@ class BailianSettings:
     api_key: str
     chat_model: str = "qwen-plus"
     base_url: str = BAILIAN_BEIJING_BASE_URL
-    timeout_seconds: float = 60.0
+    timeout_seconds: float = 90.0
     max_retries: int = 2
     retry_backoff_seconds: float = 0.5
     temperature: float = 0.1
+    max_output_tokens: int = 4096
 
     @classmethod
     def from_env(cls, env_file: Path | None = None) -> "BailianSettings":
@@ -70,18 +72,21 @@ class BailianSettings:
                 or os.getenv("BAILIAN_BASE_URL")
                 or BAILIAN_BEIJING_BASE_URL
             ).rstrip("/"),
-            timeout_seconds=float(os.getenv("BAILIAN_TIMEOUT_SECONDS", "60")),
+            timeout_seconds=float(os.getenv("BAILIAN_TIMEOUT_SECONDS", "90")),
             max_retries=max(0, int(os.getenv("BAILIAN_MAX_RETRIES", "2"))),
             retry_backoff_seconds=max(
                 0.0,
                 float(os.getenv("BAILIAN_RETRY_BACKOFF_SECONDS", "0.5")),
             ),
             temperature=float(os.getenv("BAILIAN_TEMPERATURE", "0.1")),
+            max_output_tokens=int(os.getenv("BAILIAN_MAX_OUTPUT_TOKENS", "4096")),
         )
 
 
 class BailianChatClient:
     def __init__(self, settings: BailianSettings) -> None:
+        if settings.max_output_tokens <= 0:
+            raise ValueError("BAILIAN_MAX_OUTPUT_TOKENS must be positive")
         self._settings = settings
         self._last_attempt_count: ContextVar[int] = ContextVar(
             f"bailian_attempt_count_{id(self)}",
@@ -128,6 +133,7 @@ class BailianChatClient:
     ) -> tuple[dict[str, Any], int]:
         payload = {
             "model": self._settings.chat_model,
+            "max_tokens": self._settings.max_output_tokens,
             "messages": [
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_prompt},
@@ -135,13 +141,21 @@ class BailianChatClient:
             "temperature": self._settings.temperature,
             "response_format": {"type": "json_object"},
         }
+        # These extensions are understood by Bailian's hybrid Qwen3.8 models.
+        if self._settings.chat_model.startswith("qwen3.8-"):
+            payload.update(enable_thinking=False, enable_search=False)
+        tokens = ACTIVE_TOKEN_BUDGET.get() or TokenBudget()
         last_error: ModelClientError | None = None
         for attempt in range(1, self._settings.max_retries + 2):
             try:
                 budget = ACTIVE_TRUST_BUDGET.get()
                 if budget is not None:
                     budget.consume_attempt()
+                reservation = tokens.reserve(
+                    (system_prompt, user_prompt), self._settings.max_output_tokens
+                )
                 response_data = self._request_once(payload)
+                tokens.settle(reservation, response_data)
                 return self._read_message_json(response_data), attempt
             except ModelClientError as exc:
                 last_error = exc

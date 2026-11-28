@@ -206,7 +206,14 @@ def build_evidence_candidates(
             evidence_id = _identifier("ev", asset.asset_id, asset.source_id, field_name, quote)
             if evidence_id in evidence_by_id:
                 continue
+            source_eligible = bool(
+                source
+                and source.permission_valid is not False
+                and (source.import_scope == "workspace_shared" or source.permission_snapshot_id)
+            )
             invalid_reasons: list[str] = []
+            if not source_eligible:
+                invalid_reasons.append("source reuse scope is unavailable")
             if missing_snapshot:
                 invalid_reasons.append("missing source version and permission snapshot")
             elif source.source_version != source.reviewed_version:
@@ -222,7 +229,10 @@ def build_evidence_candidates(
                 source_id=asset.source_id,
                 source_version=(source.source_version if source else "unknown"),
                 reviewed_version=(source.reviewed_version if source else "unknown"),
-                permission_snapshot_id=(source.permission_snapshot_id if source else "missing"),
+                permission_snapshot_id=(
+                    source.permission_snapshot_id or f"workspace_shared:{asset.source_id}:{source.source_version}"
+                    if source else "missing"
+                ),
                 quote=quote,
                 location=EvidenceLocation(kind=location_kind, value=location_value),
                 title=(source.title if source and source.title else asset.data.name),
@@ -236,7 +246,7 @@ def build_evidence_candidates(
                 last_synced_at=(
                     source.last_synced_at.isoformat() if source and source.last_synced_at else None
                 ),
-                permission_valid=source.permission_valid if source else False,
+                permission_valid=source_eligible,
                 available=source.available if source else False,
                 invalid_reason="; ".join(invalid_reasons) or None,
             )

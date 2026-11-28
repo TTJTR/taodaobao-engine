@@ -4,6 +4,9 @@ import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
+from email.utils import parsedate_to_datetime
+
+from app.core.errors import AppError, ErrorCode
 from urllib.parse import urlencode
 
 import httpx
@@ -134,6 +137,17 @@ class MockFeishuAdapter:
         return len(records)
 
 
+class FeishuRefreshRejected(RuntimeError):
+    pass
+
+
+class ManagedFeishuToken(str):
+    def __new__(cls, token, resolve):
+        value = super().__new__(cls, token)
+        value.resolve = resolve
+        return value
+
+
 class LiveFeishuAdapter:
     authorization_endpoint = "https://accounts.feishu.cn/open-apis/authen/v1/authorize"
     token_endpoint = "https://open.feishu.cn/open-apis/authen/v2/oauth/token"
@@ -141,6 +155,7 @@ class LiveFeishuAdapter:
     api_base = "https://open.feishu.cn/open-apis"
 
     tenant_token_endpoint = "https://open.feishu.cn/open-apis/auth/v3/tenant_access_token/internal"
+    request_timeout = 15.0
 
     def __init__(
         self, app_id: str, app_secret: str, *, scopes: list[str] | None = None
@@ -150,6 +165,7 @@ class LiveFeishuAdapter:
         self.app_id = app_id
         self.app_secret = app_secret
         self.scopes = list(dict.fromkeys(scopes or ["offline_access"]))
+        self.degraded = False
         self._tenant_access_token: str | None = None
         self._tenant_token_expires_at: datetime | None = None
 
@@ -167,8 +183,7 @@ class LiveFeishuAdapter:
 
     async def exchange_code(self, code: str, redirect_uri: str) -> FeishuUserInfo:
         async with httpx.AsyncClient(timeout=10.0) as client:
-            token_response = await client.post(
-                self.token_endpoint,
+            token_response = await self._send(client, 'POST', self.token_endpoint,
                 json={
                     "grant_type": "authorization_code",
                     "client_id": self.app_id,
@@ -186,8 +201,7 @@ class LiveFeishuAdapter:
             if not access_token:
                 raise RuntimeError("Feishu token response did not include access_token")
 
-            user_response = await client.get(
-                self.user_info_endpoint,
+            user_response = await self._send(client, 'GET', self.user_info_endpoint,
                 headers={"Authorization": f"Bearer {access_token}"},
             )
             user_response.raise_for_status()
@@ -218,8 +232,7 @@ class LiveFeishuAdapter:
 
     async def refresh_access_token(self, refresh_token: str) -> FeishuTokenInfo:
         async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.post(
-                self.token_endpoint,
+            response = await self._send(client, 'POST', self.token_endpoint,
                 json={
                     "grant_type": "refresh_token",
                     "client_id": self.app_id,
@@ -227,12 +240,18 @@ class LiveFeishuAdapter:
                     "refresh_token": refresh_token,
                 },
             )
+            try:
+                payload: dict[str, Any] = response.json()
+            except ValueError:
+                response.raise_for_status()
+                raise
+            if str(payload.get("code")) in {"20010", "20026", "20037", "20073"} or payload.get("error") == "invalid_grant":
+                raise FeishuRefreshRejected("飞书授权已失效，请重新授权")
             response.raise_for_status()
-            payload: dict[str, Any] = response.json()
             self._raise_oauth_error(payload)
         data = payload.get("data", payload)
         access_token = data.get("access_token")
-        if not access_token:
+        if not access_token and not isinstance(access_token, ManagedFeishuToken):
             raise RuntimeError("Feishu refresh response omitted access_token")
         return FeishuTokenInfo(
             access_token=str(access_token),
@@ -562,8 +581,7 @@ class LiveFeishuAdapter:
         ):
             return self._tenant_access_token
         async with httpx.AsyncClient(timeout=10.0) as client:
-            response = await client.post(
-                self.tenant_token_endpoint,
+            response = await self._send(client, 'POST', self.tenant_token_endpoint,
                 json={"app_id": self.app_id, "app_secret": self.app_secret},
             )
             response.raise_for_status()
@@ -585,31 +603,67 @@ class LiveFeishuAdapter:
         json_body: dict[str, Any] | None = None,
         params: dict[str, str] | None = None,
     ) -> dict[str, Any]:
-        request_id = str(uuid.uuid4())
-        async with httpx.AsyncClient(timeout=15.0) as client:
-            for attempt in range(3):
-                response = await client.request(
-                    method,
-                    f"{self.api_base}{path}",
-                    headers={
-                        "Authorization": f"Bearer {access_token}",
-                        "X-Request-ID": request_id,
-                    },
-                    json=json_body,
-                    params=params,
-                )
-                if response.status_code not in {429, 500, 502, 503, 504} or attempt == 2:
-                    break
-                await asyncio.sleep(0.25 * (2**attempt))
-            response.raise_for_status()
-            payload: dict[str, Any] = response.json()
-        if payload.get("code", 0) != 0:
-            raise RuntimeError(f"Feishu API failed: {payload.get('code')} {payload.get('msg', '')}")
+        response = await self._authorized_request(method, path, access_token, json=json_body, params=params)
+        payload = response.json()
+        self._raise_api_error(payload)
         return payload
+
+    async def _send(self, client, method, url, **kwargs):
+        for attempt in range(3):
+            try:
+                response = await client.request(method, url, **kwargs)
+            except (httpx.TimeoutException, httpx.NetworkError, httpx.RemoteProtocolError):
+                if attempt == 2:
+                    self.degraded = True
+                    raise
+                delay = 0.25 * 2**attempt
+            else:
+                retryable = response.status_code == 429 or response.status_code >= 500
+                self.degraded = retryable
+                if not retryable or attempt == 2:
+                    return response
+                delay = 0.25 * 2**attempt
+                header = response.headers.get("Retry-After")
+                if header:
+                    try:
+                        delay = max(delay, float(header))
+                    except ValueError:
+                        try:
+                            delay = max(delay, (parsedate_to_datetime(header) - datetime.now(UTC)).total_seconds())
+                        except (ValueError, TypeError, OverflowError):
+                            pass
+                    if delay > 5.0:
+                        return response
+            await asyncio.sleep(min(delay, 5.0))
+
+    async def _authorized_request(self, method, path, credential, **kwargs):
+        managed = isinstance(credential, ManagedFeishuToken)
+        token = await credential.resolve() if managed else credential
+        request_id = str(uuid.uuid4())
+        async with httpx.AsyncClient(timeout=self.request_timeout) as client:
+            for replay in range(2 if managed else 1):
+                response = await self._send(client, method, f"{self.api_base}{path}", headers={
+                    "Authorization": f"Bearer {token}", "X-Request-ID": request_id,
+                }, **kwargs)
+                try:
+                    body = response.json()
+                    code = str(body.get("code") or "") if isinstance(body, dict) else ""
+                except ValueError:
+                    code = ""
+                expired = code in {"20005", "20006", "99991677"} or (
+                    code == "99991668" and "token invalid" in str(body.get("msg", "")).lower()
+                ) or response.status_code == 401 and code in {"", "99991663"}
+                if managed and expired:
+                    if replay:
+                        raise AppError(ErrorCode.FEISHU_AUTH_EXPIRED, "飞书授权无法恢复，请重新授权", status_code=401)
+                    token = await credential.resolve(token)
+                    continue
+                response.raise_for_status()
+                return response
 
     @staticmethod
     def _require_access_token(access_token: str | None) -> str:
-        if not access_token:
+        if not access_token and not isinstance(access_token, ManagedFeishuToken):
             raise RuntimeError("Feishu user access token is unavailable; re-authorize first")
         return access_token
 
@@ -665,13 +719,9 @@ class LiveFeishuAdapter:
     async def _request_text(
         self, path: str, access_token: str, *, params: dict[str, str] | None = None
     ) -> str:
-        async with httpx.AsyncClient(timeout=30.0) as client:
-            response = await client.get(
-                f"{self.api_base}{path}",
-                headers={"Authorization": f"Bearer {access_token}"},
-                params=params,
-            )
-        response.raise_for_status()
+        response = await self._authorized_request("GET", path, access_token, params=params)
+        if "application/json" in response.headers.get("Content-Type", ""):
+            self._raise_api_error(response.json())
         return response.content.decode("utf-8-sig")
 
     @staticmethod

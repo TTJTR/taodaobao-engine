@@ -10,6 +10,7 @@ from sqlalchemy import select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
+from app.services.matrix_origin import current_matrix_origins
 from app.db.models import IntelligenceSnapshot, ResponseMatrix, TenderDocument
 
 
@@ -60,7 +61,7 @@ class ExternalContextService:
             } if intelligence else None,
             "response_matrix": {
                 "id": str(matrix.id),
-                "evidence_snapshot": matrix.evidence_snapshot,
+                "approved_evidence": await current_matrix_origins(self.session, self.workspace_id, matrix.id),
             } if matrix else None,
         }
 

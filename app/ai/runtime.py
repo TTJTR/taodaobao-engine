@@ -31,6 +31,7 @@ class AIRunMetadata(AISchema):
     model_attempt_count: int = Field(default=1, ge=0)
     error_code: str | None = None
     retryable: bool = False
+    resource_usage: dict[str, int] = Field(default_factory=dict)
 
 
 class InMemoryRunRecorder:

@@ -302,3 +302,65 @@ def test_office_archive_rejects_unsafe_member_path() -> None:
         )
 
     assert caught.value.code == ErrorCode.TENDER_FILE_UNSAFE
+
+def mixed_pdf_bytes():
+    from io import BytesIO
+
+    from pypdf import PdfWriter
+    from pypdf.generic import (
+        DecodedStreamObject, DictionaryObject, NameObject,
+    )
+
+    writer = PdfWriter()
+    for page_number in range(1, 4):
+        page = writer.add_blank_page(width=200, height=200)
+        stream = DecodedStreamObject()
+        if page_number == 2:
+            stream.set_data(b"q 1 0 0 1 5 5 cm BI /W 1 /H 1 /BPC 8 /CS /G ID x EI Q")
+        else:
+            page[NameObject("/Resources")] = DictionaryObject({
+                NameObject("/Font"): DictionaryObject({
+                    NameObject("/F1"): DictionaryObject({
+                        NameObject("/Type"): NameObject("/Font"),
+                        NameObject("/Subtype"): NameObject("/Type1"),
+                        NameObject("/BaseFont"): NameObject("/Helvetica"),
+                    }),
+                }),
+            })
+            stream.set_data(b"BT /F1 12 Tf 5 20 Td (Readable requirement) Tj ET")
+        page[NameObject("/Contents")] = writer._add_object(stream)
+    payload = BytesIO()
+    writer.write(payload)
+
+    return payload.getvalue()
+
+
+def test_mixed_pdf_reports_unreadable_page_without_renumbering():
+    from app.integrations.lightweight_document_parser import LightweightDocumentParser
+    result = LightweightDocumentParser().parse(mixed_pdf_bytes(), "application/pdf")
+    assert result.to_dict()["unreadable_pages"] == [2]
+    assert result.page_count == 3
+    assert [node.location["page"] for node in result.nodes] == [1, 3]
+
+
+def test_table_rows_stitch_only_between_adjacent_pages():
+    from hashlib import sha256
+
+    from app.integrations.lightweight_document_parser import _pdf_requirements
+
+    header = "序号 指标\n分类 一级指标 二级指标 是否可以作为评分因素 指标要求 指标使用说明"
+    first = f"10\n{header}\n94 兼容 支持 ODBC\n95 兼容 *JDBC 否 支持 JDBC 供应商需根据用户需求，提供"
+    second = f"11\n{header}\n要求 兼容 JDBC规范的数据库接口\n96 服务 提供交付介质"
+    rows = _pdf_requirements([(10, first), (11, second)])
+    assert [row.location["table_row"] for row in rows] == [94, 95, 96]
+    assert rows[1].location["page"] == 10 and rows[1].location["pages"] == [10, 11]
+    assert rows[1].text.endswith("兼容 JDBC规范的数据库接口")
+    assert rows[1].location["quote_hash"] == sha256(rows[1].text.encode()).hexdigest()
+    assert all("pages" not in row.location for row in _pdf_requirements([(10, first), (12, second)]))
+
+
+def test_numbered_pdf_requirements_are_atomic():
+    from app.integrations.lightweight_document_parser import _pdf_requirements
+
+    rows = _pdf_requirements([(1, "1.1 支持服务切换\n（1）记录故障事件\n★ 提供告警通知")])
+    assert [row.text for row in rows] == ["1.1 支持服务切换", "（1）记录故障事件", "★ 提供告警通知"]

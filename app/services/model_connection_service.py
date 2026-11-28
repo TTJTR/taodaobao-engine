@@ -116,12 +116,10 @@ def _candidate_settings(
         api_key=api_key,
         chat_model=model,
         base_url=str(resolved_base_url),
-        # The quick workflow has a 60-second shared deadline. Allow the first
-        # structured generation enough time to finish while the outer budget
-        # still caps the complete generation-and-verification workflow.
-        timeout_seconds=40.0,
+        timeout_seconds=float(os.getenv("BAILIAN_TIMEOUT_SECONDS", "90")),
         max_retries=0,
         temperature=0.0,
+        max_output_tokens=int(os.getenv("BAILIAN_MAX_OUTPUT_TOKENS", "4096")),
     )
 
 

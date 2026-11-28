@@ -20,6 +20,7 @@ from app.db.models import (
     VerificationLabel,
 )
 from app.schemas.trust import SolutionV2Payload
+from app.services.matrix_origin import current_matrix_origins, requires_matrix_origin
 
 GATE_POLICY_VERSION = "trust-gate-v1"
 THRESHOLD_VERSION = "trust-threshold-v1"
@@ -174,10 +175,14 @@ class TrustPersistenceService:
             reviewed_version = (
                 int(reviewed_version_value) if reviewed_version_value is not None else None
             )
-            snapshot_permission_valid = (
-                evidence.permission_valid
-                if evidence.permission_valid is not None
-                else (item or {}).get("permission_status") == "granted"
+            import_scope = ((item or {}).get("source_snapshot") or {}).get("import_scope")
+            snapshot_permission_valid = bool(
+                item is not None
+                and (
+                    import_scope == "workspace_shared"
+                    if import_scope is not None
+                    else item.get("permission_status") == "granted"
+                )
             )
             snapshot_available = evidence.available is not False
             permission_valid = bool(
@@ -225,18 +230,44 @@ class TrustPersistenceService:
             evidence_rows[evidence.evidence_key] = row
         await self.session.flush()
 
+        matrix = (raw_snapshot.get("external_context") or {}).get("response_matrix") or {}
+        matrix_id = matrix.get("id")
+        origins = (
+            await current_matrix_origins(self.session, self.workspace_id, matrix_id)
+            if matrix_id else []
+        )
+        origins = [origin for origin in matrix.get("approved_evidence", []) if origin in origins]
+        evidence_by_key = {item.evidence_key: item for item in payload.evidence}
+        blocked_claims = set()
         claim_rows: dict[str, ClaimRecord] = {}
         for claim in payload.claims:
+            origin = None
+            if matrix_id and requires_matrix_origin(claim.boundary, claim.text):
+                references = [evidence_by_key[key] for key in claim.evidence_refs]
+                origin = next((
+                    item for item in origins
+                    if claim.text.strip() == item["slice"]["quote"]
+                    and any(
+                        ref.asset_id == item["slice"]["asset_id"]
+                        and ref.source_id == item["slice"]["source_id"]
+                        and str(ref.source_version) == str(item["slice"]["source_version"])
+                        for ref in references
+                    )
+                ), None)
+                if origin is None:
+                    blocked_claims.add(claim.claim_id)
             row = ClaimRecord(
                 workspace_id=self.workspace_id,
                 solution_run_id=run.id,
                 claim_key=claim.claim_id,
+                matrix_origin=origin,
                 section=claim.section,
                 claim_text=claim.text,
                 claim_type=claim.claim_type,
                 boundary=claim.boundary,
                 risk_level=claim.risk_level,
-                verification_status=VerificationLabel(claim.verification_status),
+                verification_status=(VerificationLabel.INSUFFICIENT if claim.claim_id in blocked_claims
+                                     else VerificationLabel(claim.verification_status)),
                 released=False,
                 candidate_version=run.result_version,
             )
@@ -266,7 +297,7 @@ class TrustPersistenceService:
                     workspace_id=self.workspace_id,
                     solution_run_id=run.id,
                     attempt=attempt.attempt,
-                    candidate_version=attempt.candidate_version,
+                    candidate_version=run.result_version,
                     failed_claim_ids=attempt.failed_claim_ids,
                     report=attempt.quality_report,
                     duration_ms=attempt.duration_ms,
@@ -280,6 +311,12 @@ class TrustPersistenceService:
             deadline_exceeded=bool(run.deadline_at and datetime.now(UTC) > run.deadline_at),
             unresolved_conflicts=bool(raw_snapshot.get("conflicts")),
         )
+        if blocked_claims:
+            gate = GateResult(
+                action=TrustAction.DOWNGRADE if gate.action == TrustAction.RELEASE else gate.action,
+                reason_codes=(*gate.reason_codes, "MATRIX_PROVENANCE_REQUIRED"),
+                released_claim_ids=gate.released_claim_ids - blocked_claims,
+            )
         for claim_id, row in claim_rows.items():
             row.released = claim_id in gate.released_claim_ids
         latest_version = await self.session.scalar(
@@ -324,15 +361,18 @@ def build_safe_solution(
         for claim in claims:
             if claim.released:
                 allowed_texts[claim.section][claim.claim_text] += 1
+        matrix_claims = {
+            (claim.section, claim.claim_text): claim.claim_key
+            for claim in claims if claim.released and getattr(claim, "matrix_origin", None)
+        }
         used_pairs: set[tuple[str, str]] = set()
-        for section in allowed_texts:
-            if section not in solution or not isinstance(solution[section], list):
-                continue
+        for section in solution.keys() - {"sources", "suggested_questions"}:
             kept = []
             for item in solution.get(section, []):
                 text_value = item.get("text") if isinstance(item, dict) else None
                 if text_value and allowed_texts[section][text_value] > 0:
-                    kept.append(item)
+                    matrix_claim = matrix_claims.get((section, text_value))
+                    kept.append({**item, "matrix_claim_id": matrix_claim} if matrix_claim else item)
                     allowed_texts[section][text_value] -= 1
                     if item.get("asset_id") and item.get("source_id"):
                         used_pairs.add((item["asset_id"], item["source_id"]))
