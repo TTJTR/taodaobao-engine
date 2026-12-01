@@ -15,6 +15,7 @@ from app.db.models import (
     TrustDecisionRecord,
     WorkflowTask,
 )
+from app.db.repositories.conversation_access import conversation_access_filters
 
 
 def _value(value) -> str:
@@ -22,12 +23,17 @@ def _value(value) -> str:
 
 
 class RuntimeService:
-    def __init__(self, session: AsyncSession, workspace_id: uuid.UUID) -> None:
+    def __init__(self, session: AsyncSession, workspace_id: uuid.UUID, user_id: uuid.UUID) -> None:
         self.session = session
         self.workspace_id = workspace_id
+        self.user_id = user_id
 
     def _filters(self, model) -> tuple:
-        return model.workspace_id == self.workspace_id, model.is_deleted.is_(False)
+        return (
+            model.workspace_id == self.workspace_id,
+            model.is_deleted.is_(False),
+            *conversation_access_filters(model, self.workspace_id, self.user_id),
+        )
 
     async def list_tasks(
         self, *, page: int, page_size: int, task_type: str | None, status: str | None

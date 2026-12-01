@@ -57,7 +57,7 @@ async def test_create_turn_persists_user_message_and_pending_run(
     )
     db = SimpleNamespace(add=Mock(), commit=AsyncMock(), refresh=AsyncMock(), execute=AsyncMock())
 
-    message, run = await module.SessionService(db, workspace_id, uuid.uuid4()).create_turn(
+    message, run = await module.SessionService(db, workspace_id, chat.created_by_id).create_turn(
         chat.id, "需要一个旁路质检试点"
     )
 
@@ -102,7 +102,7 @@ async def test_create_turn_freezes_explicit_external_context(
     db = SimpleNamespace(add=Mock(), commit=AsyncMock(), refresh=AsyncMock(), execute=AsyncMock())
 
     snapshot_id = uuid.uuid4()
-    _, run = await module.SessionService(db, workspace_id, uuid.uuid4()).create_turn(
+    _, run = await module.SessionService(db, workspace_id, chat.created_by_id).create_turn(
         chat.id, "need a plan", intelligence_snapshot_id=snapshot_id
     )
 

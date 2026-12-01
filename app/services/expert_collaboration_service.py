@@ -36,7 +36,12 @@ from app.schemas.v1 import ResearchContextRead
 from app.services.ai_payload_adapter import build_solution_context
 from app.services.ai_run_service import persist_last_ai_run
 from app.services.feishu_credentials import feishu_user_token
-from app.services.research_service import ResearchTaskService
+from app.services.research_service import (
+    ResearchTaskService,
+    enqueue_research_resume,
+    expert_review_skipped,
+    lock_research_task,
+)
 
 ACTIVE_COLLABORATION_STATUSES = {
     CollaborationStatus.DRAFT,
@@ -52,8 +57,8 @@ class ExpertCollaborationService:
         session: AsyncSession,
         workspace_id: uuid.UUID,
         user_id: uuid.UUID,
-        ai_engine: AIEngine,
-        feishu: FeishuAdapter,
+        ai_engine: AIEngine | None = None,
+        feishu: FeishuAdapter | None = None,
     ) -> None:
         self.session = session
         self.workspace_id = workspace_id
@@ -68,6 +73,9 @@ class ExpertCollaborationService:
         self.sources = SourceRepository(session, workspace_id)
 
     async def create(self, research_task_id: uuid.UUID) -> ExpertCollaboration:
+        await ResearchTaskService(self.session, self.workspace_id, self.user_id).get(
+            research_task_id
+        )
         await self._lock_task(research_task_id)
         existing = await self.collaborations.get_active_for_task(research_task_id)
         if existing is not None:
@@ -95,6 +103,8 @@ class ExpertCollaborationService:
                 "trace_id": task.trace_id,
             }
         )
+        if self.ai_engine is None:
+            raise AppError(ErrorCode.PROVIDER_UNAVAILABLE, "研究模型未配置", status_code=503)
         routing = await self.ai_engine.extract_search_intent(routing_context)
         persist_last_ai_run(
             self.session,
@@ -147,12 +157,17 @@ class ExpertCollaborationService:
         item = await self.collaborations.get(collaboration_id)
         if item is None:
             raise AppError(ErrorCode.VALIDATION_FAILED, "专家协作不存在", status_code=404)
+        await ResearchTaskService(self.session, self.workspace_id, self.user_id).get(
+            item.research_task_id
+        )
         return item
 
     async def list_items(self, page: int, page_size: int) -> tuple[list[ExpertCollaboration], int]:
         return (
-            await self.collaborations.list_filtered(offset=(page - 1) * page_size, limit=page_size),
-            await self.collaborations.count_filtered(),
+            await self.collaborations.list_filtered(
+                offset=(page - 1) * page_size, limit=page_size, user_id=self.user_id
+            ),
+            await self.collaborations.count_filtered(user_id=self.user_id),
         )
 
     async def update_draft(
@@ -220,6 +235,8 @@ class ExpertCollaborationService:
         experts = await self.users.list_by_ids(selected_ids)
         if len(experts) != len(selected_ids):
             raise AppError(ErrorCode.VALIDATION_FAILED, "选中的专家已失效", status_code=409)
+        if self.feishu is None:
+            raise AppError(ErrorCode.PROVIDER_UNAVAILABLE, "飞书未配置", status_code=503)
         bundle = self._content_bundle(item)
         execution = dict((item.content_bundle or {}).get("_execution") or {})
         bundle["_execution"] = execution
@@ -280,10 +297,6 @@ class ExpertCollaborationService:
         item.sent_at = datetime.now(UTC)
         item.error_code = None
         item.error_summary = None
-        task = await self.tasks.get(item.research_task_id)
-        if task is not None:
-            task.status = ResearchTaskStatus.WAITING_EXPERT
-            task.stage = "waiting_expert"
         await self.session.commit()
         await self.session.refresh(item)
         return item
@@ -299,13 +312,26 @@ class ExpertCollaborationService:
         feishu_message_id: str,
         message_url: str,
     ) -> tuple[ExpertReply, ResearchTask]:
+        item = await self.get(collaboration_id)
+        await lock_research_task(self.session, self.workspace_id, item.research_task_id)
+        task = await self.tasks.get(item.research_task_id)
+        if task is None:
+            raise AppError(ErrorCode.VALIDATION_FAILED, "原研究任务不存在", status_code=404)
+        # The ownership check may already have populated the identity map before the lock.
+        await self.session.refresh(task)
+        await self.session.refresh(item)
         existing = await self.replies.get_by_message_id(feishu_message_id)
         if existing is not None:
-            task = await self.tasks.get(existing.research_task_id)
-            if task is None:
-                raise AppError(ErrorCode.VALIDATION_FAILED, "原研究任务不存在", status_code=404)
+            if existing.collaboration_id != item.id:
+                raise AppError(ErrorCode.VALIDATION_FAILED, "飞书消息不属于该协作", status_code=409)
+            if (
+                task.status == ResearchTaskStatus.RESEARCHING
+                and task.stage == "expert_feedback_received"
+            ):
+                await enqueue_research_resume(self.session, task)
+                await self.session.commit()
+                await self.session.refresh(existing)
             return existing, task
-        item = await self.get(collaboration_id)
         if item.status != CollaborationStatus.SENT:
             raise AppError(ErrorCode.VALIDATION_FAILED, "协作尚未发送", status_code=409)
         question_ids = {question["question_id"] for question in item.questions}
@@ -328,11 +354,10 @@ class ExpertCollaborationService:
             message_url=message_url,
             status=ExpertQuestionStatus.ANSWERED,
         )
-        task = await self.tasks.get(item.research_task_id)
-        if task is None:
-            raise AppError(ErrorCode.VALIDATION_FAILED, "原研究任务不存在", status_code=404)
-        task.status = ResearchTaskStatus.RESEARCHING
-        task.stage = "expert_feedback_received"
+        if task.status == ResearchTaskStatus.WAITING_EXPERT and not expert_review_skipped(task):
+            task.status = ResearchTaskStatus.RESEARCHING
+            task.stage = "expert_feedback_received"
+            await enqueue_research_resume(self.session, task)
         await self.session.commit()
         await self.session.refresh(reply)
         return reply, task
@@ -341,6 +366,9 @@ class ExpertCollaborationService:
         reply = await self.replies.get(reply_id)
         if reply is None:
             raise AppError(ErrorCode.VALIDATION_FAILED, "专家回复不存在", status_code=404)
+        await ResearchTaskService(self.session, self.workspace_id, self.user_id).get(
+            reply.research_task_id
+        )
         if reply.adopted_experience_id is not None:
             return reply
         source = await self.sources.create(
@@ -373,9 +401,7 @@ class ExpertCollaborationService:
         return reply
 
     async def _task_with_context(self, task_id: uuid.UUID) -> ResearchTask:
-        task = await self.tasks.get(task_id)
-        if task is None:
-            raise AppError(ErrorCode.VALIDATION_FAILED, "研究任务不存在", status_code=404)
+        task = await ResearchTaskService(self.session, self.workspace_id, self.user_id).get(task_id)
         if (
             task.status
             in {

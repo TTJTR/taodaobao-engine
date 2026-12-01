@@ -42,6 +42,7 @@ from app.db.models import (
     WorkflowTask,
 )
 from app.db.repositories.base import BaseRepository
+from app.db.repositories.conversation_access import conversation_access_filters
 
 
 class UserRepository(BaseRepository[User]):
@@ -307,8 +308,10 @@ class CapabilityRepository(BaseRepository[Capability]):
 class SessionRepository(BaseRepository[Session]):
     model = Session
 
-    async def list_filtered(self, *, offset: int, limit: int, profile_id=None) -> list[Session]:
-        filters = list(self._active_filters())
+    async def list_filtered(
+        self, *, offset: int, limit: int, user_id, profile_id=None
+    ) -> list[Session]:
+        filters = list(conversation_access_filters(Session, self.workspace_id, user_id))
         if profile_id is not None:
             filters.append(Session.customer_profile_id == profile_id)
         statement = (
@@ -320,8 +323,8 @@ class SessionRepository(BaseRepository[Session]):
         )
         return list((await self.session.scalars(statement)).all())
 
-    async def count_filtered(self, *, profile_id=None) -> int:
-        filters = list(self._active_filters())
+    async def count_filtered(self, *, user_id, profile_id=None) -> int:
+        filters = list(conversation_access_filters(Session, self.workspace_id, user_id))
         if profile_id is not None:
             filters.append(Session.customer_profile_id == profile_id)
         statement = select(func.count()).select_from(Session).where(*filters)
@@ -557,7 +560,7 @@ class ResearchTaskRepository(BaseRepository[ResearchTask]):
         status: str | None = None,
         profile_id=None,
     ) -> list[ResearchTask]:
-        filters = [*self._active_filters(), ResearchTask.created_by_id == user_id]
+        filters = list(conversation_access_filters(ResearchTask, self.workspace_id, user_id))
         if status:
             filters.append(ResearchTask.status == status)
         if profile_id is not None:
@@ -572,7 +575,7 @@ class ResearchTaskRepository(BaseRepository[ResearchTask]):
         return list((await self.session.scalars(statement)).all())
 
     async def count_filtered(self, *, user_id, status: str | None = None, profile_id=None) -> int:
-        filters = [*self._active_filters(), ResearchTask.created_by_id == user_id]
+        filters = list(conversation_access_filters(ResearchTask, self.workspace_id, user_id))
         if status:
             filters.append(ResearchTask.status == status)
         if profile_id is not None:
@@ -640,19 +643,25 @@ class ExpertCollaborationRepository(BaseRepository[ExpertCollaboration]):
         )
         return await self.session.scalar(statement)
 
-    async def list_filtered(self, *, offset: int, limit: int) -> list[ExpertCollaboration]:
+    async def list_filtered(self, *, offset: int, limit: int, user_id) -> list[ExpertCollaboration]:
         statement = (
             select(ExpertCollaboration)
-            .where(*self._active_filters())
+            .where(
+                *self._active_filters(),
+                *conversation_access_filters(ExpertCollaboration, self.workspace_id, user_id),
+            )
             .order_by(ExpertCollaboration.updated_at.desc())
             .offset(offset)
             .limit(limit)
         )
         return list((await self.session.scalars(statement)).all())
 
-    async def count_filtered(self) -> int:
+    async def count_filtered(self, *, user_id) -> int:
         statement = (
-            select(func.count()).select_from(ExpertCollaboration).where(*self._active_filters())
+            select(func.count()).select_from(ExpertCollaboration).where(
+                *self._active_filters(),
+                *conversation_access_filters(ExpertCollaboration, self.workspace_id, user_id),
+            )
         )
         return int(await self.session.scalar(statement) or 0)
 

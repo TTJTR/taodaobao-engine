@@ -3,10 +3,8 @@ import uuid
 from fastapi import APIRouter, BackgroundTasks, Depends, Request, status
 
 from app.api.deps import CurrentUser, DatabaseSession, SlidePlannerDependency, WorkspaceId
-from app.core.errors import AppError, ErrorCode
 from app.core.idempotency import IdempotencyRoute, require_idempotency_key
 from app.core.responses import success_response
-from app.db.repositories import SolutionRunRepository
 from app.schemas.chat import SolutionRunRead
 from app.schemas.presentations import (
     CreateInteractivePresentationRequest,
@@ -28,13 +26,10 @@ async def get_solution_run(
     workspace_id: WorkspaceId,
     current_user: CurrentUser,
 ) -> dict[str, object]:
-    run = await SolutionRunRepository(session, workspace_id).get(run_id)
-    if run is None:
-        raise AppError(ErrorCode.VALIDATION_FAILED, "方案运行不存在", status_code=404)
+    service = SolutionTrustService(session, workspace_id, current_user.id)
+    run = await service.get_run(run_id)
     data = SolutionRunRead.model_validate(run).model_dump(mode="json")
-    decision, claims_summary = await SolutionTrustService(
-        session, workspace_id, current_user.id
-    ).summary(run_id)
+    decision, claims_summary = await service.summary(run_id)
     data["trust_decision"] = decision
     data["claims_summary"] = claims_summary
     return success_response(request, data)

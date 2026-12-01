@@ -61,7 +61,7 @@ def test_runtime_serializes_tender_parse_task() -> None:
         updated_at=now,
     )
 
-    row = RuntimeService(None, uuid.uuid4())._tender_parse(task)
+    row = RuntimeService(None, uuid.uuid4(), uuid.uuid4())._tender_parse(task)
 
     assert row["id"] == str(task.id)
     assert row["task_type"] == "tender_parse"

@@ -53,6 +53,7 @@ def fake_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.asyncio
 async def test_same_workspace_and_customer_name_returns_existing_profile() -> None:
     session = AsyncMock()
+    session.scalar.return_value = None
     service = module.CustomerProfileService(session, uuid.uuid4(), uuid.uuid4())
 
     first, first_created = await service.create("神州零售客户")
@@ -69,6 +70,7 @@ async def test_same_workspace_and_customer_name_returns_existing_profile() -> No
 @pytest.mark.asyncio
 async def test_confirm_marks_profile_confirmed() -> None:
     session = AsyncMock()
+    session.scalar.return_value = None
     user_id = uuid.uuid4()
     service = module.CustomerProfileService(session, uuid.uuid4(), user_id)
     profile, _ = await service.create("制造客户")
@@ -85,6 +87,7 @@ async def test_confirm_marks_profile_confirmed() -> None:
 @pytest.mark.asyncio
 async def test_confirm_rejects_profile_while_generation_is_active() -> None:
     session = AsyncMock()
+    session.scalar.return_value = None
     service = module.CustomerProfileService(session, uuid.uuid4(), uuid.uuid4())
     profile, _ = await service.create("制造业客户")
     FakeJobRepository.active = True
@@ -100,6 +103,7 @@ async def test_confirm_rejects_profile_while_generation_is_active() -> None:
 @pytest.mark.asyncio
 async def test_confirm_rejects_unprocessed_supplemental_text() -> None:
     session = AsyncMock()
+    session.scalar.return_value = None
     service = module.CustomerProfileService(session, uuid.uuid4(), uuid.uuid4())
     profile, _ = await service.create("汽车制造客户")
     profile.profile = {"supplemental_text": "未经 AI 提取的原始客户背景"}

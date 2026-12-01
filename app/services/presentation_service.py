@@ -35,6 +35,7 @@ from app.db.models import (
     WorkflowTask,
     WorkflowTaskStatus,
 )
+from app.db.repositories.conversation_access import conversation_access_filters
 from app.schemas.presentations import (
     CreateInteractivePresentationRequest,
     CreatePresentationRequest,
@@ -186,6 +187,7 @@ class PresentationService:
     async def create_interactive_presentation(
         self, run_id: uuid.UUID, payload: CreateInteractivePresentationRequest
     ) -> PresentationRun:
+        await self._get(SolutionRun, run_id, "方案运行不存在")
         profile = (
             await self.get_style(payload.style_profile_id)
             if payload.style_profile_id is not None
@@ -1008,22 +1010,14 @@ class PresentationService:
         )
 
     async def _get(self, model, entity_id: uuid.UUID, message: str):
-        filters = [
-            model.id == entity_id,
-            model.workspace_id == self.workspace_id,
-            model.is_deleted.is_(False),
-        ]
-        if model is ResearchTask:
-            filters.append(model.created_by_id == self.user_id)
-        elif model is PresentationRun:
-            own_research = select(ResearchTask.id).where(
-                ResearchTask.id == model.research_task_id,
-                ResearchTask.workspace_id == self.workspace_id,
-                ResearchTask.created_by_id == self.user_id,
-                ResearchTask.is_deleted.is_(False),
-            ).exists()
-            filters.append(model.research_task_id.is_(None) | own_research)
-        item = await self.session.scalar(select(model).where(*filters))
+        item = await self.session.scalar(
+            select(model).where(
+                model.id == entity_id,
+                model.workspace_id == self.workspace_id,
+                model.is_deleted.is_(False),
+                *conversation_access_filters(model, self.workspace_id, self.user_id),
+            )
+        )
         if item is None:
             raise AppError(ErrorCode.VALIDATION_FAILED, message, status_code=404)
         return item

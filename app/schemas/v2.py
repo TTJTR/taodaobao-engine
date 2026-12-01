@@ -220,6 +220,7 @@ class CreateRehearsalRequest(BaseModel):
 
 class SubmitRehearsalTurnRequest(BaseModel):
     answer: str = Field(min_length=1, max_length=20_000)
+    expected_sequence: int | None = Field(default=None, ge=1)
 
 
 class RuntimeTaskRead(BaseModel):

@@ -73,6 +73,19 @@ async def get_profile(
     return success_response(request, serialize_profile(profile))
 
 
+@router.delete("/{profile_id}")
+async def delete_profile(
+    profile_id: uuid.UUID,
+    request: Request,
+    session: DatabaseSession,
+    current_user: CurrentUser,
+    workspace_id: WorkspaceId,
+    _: str = Depends(require_idempotency_key),
+) -> dict[str, object]:
+    await CustomerProfileService(session, workspace_id, current_user.id).delete(profile_id)
+    return success_response(request, {"success": True})
+
+
 @router.patch("/{profile_id}")
 async def update_profile(
     profile_id: uuid.UUID,

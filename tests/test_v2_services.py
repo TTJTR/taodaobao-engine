@@ -203,7 +203,7 @@ async def test_v2_intelligence_tender_rehearsal_and_runtime_end_to_end() -> None
         report = await rehearsals.complete(rehearsal.id)
         assert report.report_data["turn_count"] == 1
 
-        runtime_rows, total = await RuntimeService(session, workspace_id).list_tasks(
+        runtime_rows, total = await RuntimeService(session, workspace_id, user.id).list_tasks(
             page=1, page_size=50, task_type=None, status=None
         )
         assert total >= 3

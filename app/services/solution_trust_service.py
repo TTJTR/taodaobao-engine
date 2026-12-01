@@ -22,6 +22,7 @@ from app.db.models import (
     WorkflowTask,
     WorkflowTaskStatus,
 )
+from app.db.repositories.conversation_access import conversation_access_filters
 from app.schemas.trust import TrustReviewRequest
 from app.services.evidence_source_eligibility import evidence_source_is_current
 from app.services.matrix_origin import claim_origin_is_current, requires_matrix_origin
@@ -45,6 +46,7 @@ class SolutionTrustService:
                 SolutionRun.id == run_id,
                 SolutionRun.workspace_id == self.workspace_id,
                 SolutionRun.is_deleted.is_(False),
+                *conversation_access_filters(SolutionRun, self.workspace_id, self.user_id),
             )
         )
         if run is None:

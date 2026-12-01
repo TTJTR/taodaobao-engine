@@ -49,7 +49,7 @@ async def list_runtime_tasks(
     task_type: str | None = None,
     task_status: Annotated[str | None, Query(alias="status")] = None,
 ) -> dict:
-    rows, total = await RuntimeService(session, workspace_id).list_tasks(
+    rows, total = await RuntimeService(session, workspace_id, current_user.id).list_tasks(
         page=page, page_size=page_size, task_type=task_type, status=task_status
     )
     return success_response(
@@ -72,7 +72,8 @@ async def get_runtime_task(
     current_user: CurrentUser,
     workspace_id: WorkspaceId,
 ) -> dict:
-    return success_response(request, await RuntimeService(session, workspace_id).detail(task_id))
+    service = RuntimeService(session, workspace_id, current_user.id)
+    return success_response(request, await service.detail(task_id))
 
 
 @runtime_router.get("/tasks/{task_id}/steps")
@@ -83,7 +84,7 @@ async def get_runtime_task_steps(
     current_user: CurrentUser,
     workspace_id: WorkspaceId,
 ) -> dict:
-    rows = await RuntimeService(session, workspace_id).steps(task_id)
+    rows = await RuntimeService(session, workspace_id, current_user.id).steps(task_id)
     return success_response(request, {"items": rows, "total": len(rows)})
 
 

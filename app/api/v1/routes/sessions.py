@@ -100,6 +100,19 @@ async def explore_session(
     return success_response(request, result)
 
 
+@router.delete("/{session_id}")
+async def delete_session(
+    session_id: uuid.UUID,
+    request: Request,
+    session: DatabaseSession,
+    current_user: CurrentUser,
+    workspace_id: WorkspaceId,
+    _: str = Depends(require_idempotency_key),
+) -> dict[str, object]:
+    await SessionService(session, workspace_id, current_user.id).delete(session_id)
+    return success_response(request, {"success": True})
+
+
 @router.post("/{session_id}/turns", status_code=status.HTTP_202_ACCEPTED)
 async def create_turn(
     session_id: uuid.UUID,

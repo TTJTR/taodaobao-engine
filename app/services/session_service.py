@@ -1,7 +1,7 @@
 import uuid
 from datetime import UTC, datetime, timedelta
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.api.deps import get_embedding_provider
@@ -52,7 +52,7 @@ class SessionService:
 
     async def get(self, session_id: uuid.UUID) -> Session:
         chat = await self.sessions.get(session_id)
-        if chat is None:
+        if chat is None or chat.created_by_id != self.user_id:
             raise AppError(ErrorCode.VALIDATION_FAILED, "会话不存在", status_code=404)
         return chat
 
@@ -68,9 +68,35 @@ class SessionService:
         profile_id: uuid.UUID | None,
     ) -> tuple[list[Session], int]:
         items = await self.sessions.list_filtered(
-            offset=(page - 1) * page_size, limit=page_size, profile_id=profile_id
+            offset=(page - 1) * page_size,
+            limit=page_size,
+            user_id=self.user_id,
+            profile_id=profile_id,
         )
-        return items, await self.sessions.count_filtered(profile_id=profile_id)
+        total = await self.sessions.count_filtered(user_id=self.user_id, profile_id=profile_id)
+        return items, total
+
+    async def delete(self, session_id: uuid.UUID) -> None:
+        await self.get(session_id)
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"{self.workspace_id}:session-sequence:{session_id}"},
+        )
+        chat = await self.get(session_id)
+        active = await self.session.scalar(
+            select(SolutionRun.id).where(
+                SolutionRun.workspace_id == self.workspace_id,
+                SolutionRun.session_id == session_id,
+                SolutionRun.is_deleted.is_(False),
+                SolutionRun.status.in_((ProcessStatus.PENDING, ProcessStatus.RUNNING)),
+            ).limit(1)
+        )
+        if active is not None:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED, "会话正在生成方案，请等待完成后再删除", status_code=409
+            )
+        await self.sessions.soft_delete(chat)
+        await self.session.commit()
 
     async def explore(self, session_id: uuid.UUID, content: str) -> dict:
         chat = await self.get(session_id)
@@ -113,6 +139,7 @@ class SessionService:
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
             {"key": f"{self.workspace_id}:session-sequence:{session_id}"},
         )
+        await self.get(session_id)
         sequence = await self.messages.next_sequence(session_id)
         for offset, (role, body) in enumerate(
             [(MessageRole.USER, query), (MessageRole.ASSISTANT, result_text)]
@@ -155,6 +182,7 @@ class SessionService:
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
             {"key": f"{self.workspace_id}:session-sequence:{session_id}"},
         )
+        await self.get(session_id)
         message = await self.messages.create(
             session_id=session_id,
             solution_run_id=None,
