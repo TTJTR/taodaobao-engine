@@ -20,6 +20,7 @@ from app.db.models import (
     Session,
     SolutionRun,
 )
+from app.db.repositories.conversation_access import conversation_access_filters
 
 
 def evaluate_answer(answer: str, context: dict) -> dict:
@@ -40,7 +41,11 @@ class RehearsalService:
         self.ai_workflow = ai_workflow or RehearsalAIWorkflow()
 
     def _filters(self, model) -> tuple:
-        return model.workspace_id == self.workspace_id, model.is_deleted.is_(False)
+        return (
+            model.workspace_id == self.workspace_id,
+            model.is_deleted.is_(False),
+            *conversation_access_filters(model, self.workspace_id, self.user_id),
+        )
 
     async def _get(self, model, entity_id: uuid.UUID):
         entity = await self.session.scalar(
@@ -163,8 +168,24 @@ class RehearsalService:
         )
         return rehearsal, turns
 
+    async def _lock_rehearsal(self, rehearsal_id: uuid.UUID) -> RehearsalSession:
+        query = (
+            select(RehearsalSession)
+            .where(
+                RehearsalSession.id == rehearsal_id,
+                *self._filters(RehearsalSession),
+                *conversation_access_filters(RehearsalSession, self.workspace_id, self.user_id),
+            )
+            .with_for_update()
+            .execution_options(populate_existing=True)
+        )
+        rehearsal = await self.session.scalar(query)
+        if rehearsal is None:
+            raise AppError(ErrorCode.VALIDATION_FAILED, "演练不存在", status_code=404)
+        return rehearsal
+
     async def start(self, rehearsal_id: uuid.UUID) -> RehearsalSession:
-        rehearsal = await self._get(RehearsalSession, rehearsal_id)
+        rehearsal = await self._lock_rehearsal(rehearsal_id)
         if rehearsal.status != RehearsalStatus.READY:
             raise AppError(
                 ErrorCode.REHEARSAL_STATE_CONFLICT, "当前状态不能开始演练", status_code=409
@@ -193,9 +214,15 @@ class RehearsalService:
         return rehearsal
 
     async def submit_turn(
-        self, rehearsal_id: uuid.UUID, answer: str
+        self, rehearsal_id: uuid.UUID, answer: str, *, expected_sequence: int | None = None
     ) -> tuple[RehearsalTurn, RehearsalTurn | None]:
-        rehearsal = await self._get(RehearsalSession, rehearsal_id)
+        observed = await self._get(RehearsalSession, rehearsal_id)
+        expected = expected_sequence if expected_sequence is not None else observed.current_turn
+        rehearsal = await self._lock_rehearsal(rehearsal_id)
+        if rehearsal.current_turn != expected:
+            raise AppError(
+                ErrorCode.REHEARSAL_STATE_CONFLICT, "轮次已更新，请刷新后再回答", status_code=409
+            )
         if rehearsal.status != RehearsalStatus.RUNNING:
             raise AppError(ErrorCode.REHEARSAL_STATE_CONFLICT, "演练未在进行中", status_code=409)
         turn = await self.session.scalar(
@@ -262,6 +289,7 @@ class RehearsalService:
         return turn, next_turn
 
     async def complete(self, rehearsal_id: uuid.UUID) -> RehearsalReport:
+        await self._lock_rehearsal(rehearsal_id)
         rehearsal, turns = await self.detail(rehearsal_id)
         if rehearsal.status != RehearsalStatus.RUNNING:
             raise AppError(

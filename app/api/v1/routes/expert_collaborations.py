@@ -2,7 +2,7 @@ import hmac
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Query, Request, status
+from fastapi import APIRouter, Depends, Query, Request, status
 
 from app.api.deps import (
     AIEngineDependency,
@@ -10,8 +10,6 @@ from app.api.deps import (
     DatabaseSession,
     FeishuAdapterDependency,
     WorkspaceId,
-    get_embedding_provider,
-    get_feishu_adapter,
 )
 from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
@@ -38,8 +36,6 @@ from app.services.expert_collaboration_service import (
     resolve_collaboration_by_feishu_group,
     resolve_collaboration_workspace,
 )
-from app.services.model_connection_service import workspace_ai_engine
-from app.services.research_pipeline import run_research_pipeline
 
 router = APIRouter(route_class=IdempotencyRoute)
 events_router = APIRouter(route_class=IdempotencyRoute)
@@ -77,7 +73,6 @@ def _question_id_for_message(collaboration, text: str) -> str:
 @events_router.post("/events/feishu", status_code=status.HTTP_200_OK)
 async def receive_native_feishu_event(
     request: Request,
-    background_tasks: BackgroundTasks,
 ) -> dict[str, object]:
     raw_body = await request.body()
     try:
@@ -97,13 +92,10 @@ async def receive_native_feishu_event(
     event = parse_text_message_event(payload)
     if event is None:
         return {"code": 0}
-    embedding_provider = get_embedding_provider()
-    feishu = get_feishu_adapter()
     async with get_session_factory()() as session:
         collaboration, workspace_id, user_id = await resolve_collaboration_by_feishu_group(
             session, event["chat_id"]
         )
-        ai_engine = await workspace_ai_engine(session, workspace_id)
         candidate = next(
             (
                 item
@@ -113,8 +105,8 @@ async def receive_native_feishu_event(
             None,
         )
         author_name = str((candidate or {}).get("display_name") or event["author_id"])
-        reply, task = await ExpertCollaborationService(
-            session, workspace_id, user_id, ai_engine, feishu
+        reply, _ = await ExpertCollaborationService(
+            session, workspace_id, user_id
         ).record_reply(
             collaboration_id=collaboration.id,
             question_id=_question_id_for_message(collaboration, event["text"]),
@@ -125,15 +117,6 @@ async def receive_native_feishu_event(
             message_url=f"feishu-message://{event['message_id']}",
         )
         reply_id = reply.id
-        task_id = task.id
-    background_tasks.add_task(
-        run_research_pipeline,
-        task_id,
-        workspace_id,
-        user_id,
-        ai_engine,
-        embedding_provider,
-    )
     return {"code": 0, "data": {"reply_id": str(reply_id)}}
 
 
@@ -238,9 +221,7 @@ async def confirm_expert_collaboration(
 async def receive_expert_reply(
     payload: ExpertReplyEvent,
     request: Request,
-    background_tasks: BackgroundTasks,
     session: DatabaseSession,
-    feishu: FeishuAdapterDependency,
 ) -> dict[str, object]:
     if settings.feishu_mode == "live":
         configured = settings.feishu_verification_token or ""
@@ -248,10 +229,8 @@ async def receive_expert_reply(
         if not configured or not hmac.compare_digest(configured, supplied):
             raise AppError(ErrorCode.AUTH_REQUIRED, "飞书事件校验失败", status_code=401)
     workspace_id, user_id = await resolve_collaboration_workspace(session, payload.collaboration_id)
-    ai_engine = await workspace_ai_engine(session, workspace_id)
-    embedding_provider = get_embedding_provider()
-    reply, task = await ExpertCollaborationService(
-        session, workspace_id, user_id, ai_engine, feishu
+    reply, _ = await ExpertCollaborationService(
+        session, workspace_id, user_id
     ).record_reply(
         collaboration_id=payload.collaboration_id,
         question_id=payload.question_id,
@@ -260,14 +239,6 @@ async def receive_expert_reply(
         answer_text=payload.answer_text,
         feishu_message_id=payload.feishu_message_id,
         message_url=payload.message_url,
-    )
-    background_tasks.add_task(
-        run_research_pipeline,
-        task.id,
-        workspace_id,
-        user_id,
-        ai_engine,
-        embedding_provider,
     )
     return success_response(request, ExpertReplyRead.model_validate(reply).model_dump(mode="json"))
 

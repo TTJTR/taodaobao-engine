@@ -153,6 +153,19 @@ async def get_research_task(
     return success_response(request, data)
 
 
+@router.delete("/{task_id}")
+async def delete_research_task(
+    task_id: uuid.UUID,
+    request: Request,
+    session: DatabaseSession,
+    current_user: CurrentUser,
+    workspace_id: WorkspaceId,
+    _: str = Depends(require_idempotency_key),
+) -> dict[str, object]:
+    await ResearchTaskService(session, workspace_id, current_user.id).delete(task_id)
+    return success_response(request, {"success": True})
+
+
 @router.get("/{task_id}/context")
 async def get_research_context(
     task_id: uuid.UUID,
@@ -180,6 +193,20 @@ async def cancel_research_task(
     task = await ResearchTaskService(session, workspace_id, current_user.id).cancel(
         task_id, payload.reason
     )
+    return success_response(request, serialize_task(task))
+
+
+@router.post("/{task_id}/continue-without-expert", status_code=status.HTTP_202_ACCEPTED)
+async def continue_without_expert(
+    task_id: uuid.UUID,
+    request: Request,
+    session: DatabaseSession,
+    current_user: CurrentUser,
+    workspace_id: WorkspaceId,
+    _: str = Depends(require_idempotency_key),
+) -> dict[str, object]:
+    service = ResearchTaskService(session, workspace_id, current_user.id)
+    task = await service.continue_without_expert(task_id)
     return success_response(request, serialize_task(task))
 
 

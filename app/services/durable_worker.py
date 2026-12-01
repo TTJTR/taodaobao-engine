@@ -11,17 +11,30 @@ from app.api.deps import get_embedding_provider
 from app.core.config import settings
 from app.db.database import get_session_factory
 from app.db.models import (
+    CollaborationStatus,
+    ExpertCollaboration,
+    ExpertReply,
     JobType,
     MessageRole,
     ProcessStatus,
+    ResearchTask,
+    ResearchTaskStatus,
     SolutionRun,
     TrustAction,
     TrustDecisionRecord,
     WorkflowTask,
     WorkflowTaskStatus,
 )
-from app.db.repositories import MessageRepository
+from app.db.repositories import MessageRepository, ResearchTaskRepository
 from app.services.model_connection_service import workspace_ai_engine
+from app.services.research_pipeline import run_research_pipeline
+from app.services.research_service import (
+    RESEARCH_RESUME_KIND,
+    enqueue_research_resume,
+    expert_review_skipped,
+    lock_research_task,
+    research_task_is_terminal,
+)
 from app.services.solution_pipeline import run_solution_pipeline
 from app.services.trust_gate import GATE_POLICY_VERSION, THRESHOLD_VERSION
 
@@ -51,6 +64,7 @@ async def claim_next_task(worker_id: str) -> tuple[uuid.UUID, uuid.UUID, str, uu
         from app.services.source_task_worker import fail_expired_source_task
 
         await fail_expired_source_task(session, now)
+        await _expire_exhausted_research_resume(session, now)
         statement = (
             select(WorkflowTask)
             .where(
@@ -103,6 +117,9 @@ async def process_claimed_task(
             get_embedding_provider(),
             task_id=task_id,
         )
+    elif kind == RESEARCH_RESUME_KIND:
+        await _run_research_resume(task_id, workspace_id, target_id)
+        return
     elif kind == "tender_parse":
         from app.services.tender_task_worker import run_tender_parse_task
 
@@ -125,6 +142,100 @@ async def process_claimed_task(
 
         await run_presentation_task(task_id, workspace_id, kind, target_id)
     await _reschedule_retryable_failure(task_id, workspace_id)
+
+
+async def _run_research_resume(
+    workflow_id: uuid.UUID, workspace_id: uuid.UUID, research_id: uuid.UUID
+) -> None:
+    factory = get_session_factory()
+    async with factory() as session:
+        work = await session.get(WorkflowTask, workflow_id)
+        if (
+            work is None
+            or work.kind != RESEARCH_RESUME_KIND
+            or work.workspace_id != workspace_id
+            or work.target_id != research_id
+            or work.status != WorkflowTaskStatus.RUNNING
+            or not work.lease_owner
+        ):
+            return
+        if work.lease_expires_at is None:
+            return
+        remaining = (work.lease_expires_at - datetime.now(UTC)).total_seconds()
+        if remaining <= 5:
+            return
+        owner = work.lease_owner
+        task = await ResearchTaskRepository(session, workspace_id).get(research_id)
+        user_id = task.created_by_id if task and not research_task_is_terminal(task) else None
+    if user_id:
+        try:
+            # Stop this attempt before the lease can be picked up by another worker.
+            async with asyncio.timeout(min(LEASE_SECONDS - 30, remaining - 5)):
+                async with factory() as session:
+                    ai_engine = await workspace_ai_engine(session, workspace_id)
+                await run_research_pipeline(research_id, workspace_id, user_id, ai_engine)
+        except Exception:
+            logger.exception("research resume attempt failed: %s", workflow_id)
+    async with factory() as session:
+        await lock_research_task(session, workspace_id, research_id)
+        work = await session.scalar(
+            select(WorkflowTask).where(
+                WorkflowTask.id == workflow_id,
+                WorkflowTask.workspace_id == workspace_id,
+                WorkflowTask.lease_owner == owner,
+                WorkflowTask.status == WorkflowTaskStatus.RUNNING,
+            ).with_for_update()
+        )
+        if work is None:
+            return
+        await _finish_research_resume(session, work)
+
+
+async def _expire_exhausted_research_resume(session, now: datetime) -> None:
+    candidate = await session.scalar(
+        select(WorkflowTask).where(
+            WorkflowTask.kind == RESEARCH_RESUME_KIND,
+            WorkflowTask.status == WorkflowTaskStatus.RUNNING,
+            WorkflowTask.lease_expires_at <= now,
+            WorkflowTask.attempt_count >= WorkflowTask.max_attempts,
+            WorkflowTask.is_deleted.is_(False),
+        ).limit(1)
+    )
+    if candidate is None:
+        return
+    await lock_research_task(session, candidate.workspace_id, candidate.target_id)
+    work = await session.scalar(
+        select(WorkflowTask).where(
+            WorkflowTask.id == candidate.id,
+            WorkflowTask.status == WorkflowTaskStatus.RUNNING,
+            WorkflowTask.lease_expires_at <= now,
+            WorkflowTask.attempt_count >= WorkflowTask.max_attempts,
+        ).with_for_update(skip_locked=True).execution_options(populate_existing=True)
+    )
+    if work:
+        await _finish_research_resume(session, work)
+
+
+async def _finish_research_resume(session, work: WorkflowTask) -> None:
+    task = await ResearchTaskRepository(session, work.workspace_id).get(work.target_id)
+    if task and task.status == ResearchTaskStatus.COMPLETED:
+        work.status = WorkflowTaskStatus.COMPLETED
+    elif task and task.status == ResearchTaskStatus.CANCELLED:
+        work.status = WorkflowTaskStatus.CANCELLED
+    else:
+        work.status = WorkflowTaskStatus.FAILED
+        work.error_code = (task.error_code if task else None) or "INTERNAL_ERROR"
+        work.error_summary = (task.error_summary if task else None) or "研究续跑中断，请重试"
+        if task and not research_task_is_terminal(task):
+            task.status = ResearchTaskStatus.FAILED
+            task.stage = "failed"
+            task.error_code = work.error_code
+            task.error_summary = work.error_summary
+    work.stage = work.status.value
+    work.finished_at = datetime.now(UTC)
+    work.lease_owner = None
+    work.lease_expires_at = None
+    await session.commit()
 
 
 async def _reschedule_retryable_failure(task_id: uuid.UUID, workspace_id: uuid.UUID) -> None:
@@ -250,10 +361,79 @@ def _review_placeholder() -> dict:
     }
 
 
+def _missing_expert_resume_filters():
+    has_reply = (
+        select(ExpertReply.id)
+        .join(ExpertCollaboration, ExpertCollaboration.id == ExpertReply.collaboration_id)
+        .where(
+            ExpertReply.research_task_id == ResearchTask.id,
+            ExpertReply.workspace_id == ResearchTask.workspace_id,
+            ExpertReply.is_deleted.is_(False),
+            ExpertCollaboration.research_task_id == ResearchTask.id,
+            ExpertCollaboration.workspace_id == ResearchTask.workspace_id,
+            ExpertCollaboration.status == CollaborationStatus.SENT,
+            ExpertCollaboration.is_deleted.is_(False),
+        )
+        .correlate(ResearchTask)
+        .exists()
+    )
+    already_queued = (
+        select(WorkflowTask.id)
+        .where(
+            WorkflowTask.kind == RESEARCH_RESUME_KIND,
+            WorkflowTask.target_id == ResearchTask.id,
+        )
+        .correlate(ResearchTask)
+        .exists()
+    )
+    return (
+        ResearchTask.is_deleted.is_(False),
+        or_(
+            ResearchTask.status == ResearchTaskStatus.WAITING_EXPERT,
+            (ResearchTask.status == ResearchTaskStatus.RESEARCHING)
+            & (ResearchTask.stage == "expert_feedback_received"),
+        ),
+        has_reply,
+        ~already_queued,
+    )
+
+
+async def recover_unqueued_expert_resumes() -> None:
+    async with get_session_factory()() as session:
+        candidates = await session.execute(
+            select(ResearchTask.id, ResearchTask.workspace_id)
+            .where(*_missing_expert_resume_filters())
+            .order_by(ResearchTask.updated_at)
+            .limit(20)
+        )
+        for task_id, workspace_id in candidates.all():
+            await lock_research_task(session, workspace_id, task_id)
+            task = await session.scalar(
+                select(ResearchTask).where(
+                    ResearchTask.id == task_id,
+                    ResearchTask.workspace_id == workspace_id,
+                    *_missing_expert_resume_filters(),
+                )
+            )
+            if task is not None and not expert_review_skipped(task):
+                task.status = ResearchTaskStatus.RESEARCHING
+                task.stage = "expert_feedback_received"
+                await enqueue_research_resume(session, task)
+            await session.commit()
+
+
 async def run_worker(*, poll_seconds: float = 0.5, once: bool = False) -> None:
     worker_id = worker_identity()
     logger.info("durable worker started: %s", worker_id)
+    loop = asyncio.get_running_loop()
+    next_recovery = loop.time()
     while True:
+        if loop.time() >= next_recovery:
+            try:
+                await recover_unqueued_expert_resumes()
+            except Exception:
+                logger.exception("expert resume recovery failed")
+            next_recovery = loop.time() + 30
         claimed = await claim_next_task(worker_id)
         if claimed is None:
             if once:

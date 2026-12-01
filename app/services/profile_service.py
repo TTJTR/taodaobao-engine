@@ -1,11 +1,19 @@
 import uuid
 from datetime import UTC, datetime
 
-from sqlalchemy import text
+from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
-from app.db.models import CustomerProfile, Job, JobType, ProcessStatus, ProfileStatus
+from app.db.models import (
+    CustomerProfile,
+    Job,
+    JobType,
+    ProcessStatus,
+    ProfileStatus,
+    ResearchTask,
+    Session,
+)
 from app.db.repositories import CustomerProfileRepository, JobRepository, SourceRepository
 
 
@@ -29,11 +37,24 @@ class CustomerProfileService:
         existing = await self.profiles.get_by_customer_name(normalized_name)
         if existing is not None:
             return existing, False
-        profile = await self.profiles.create(
+        archived = await self.session.scalar(
+            select(CustomerProfile).where(
+                CustomerProfile.workspace_id == self.workspace_id,
+                CustomerProfile.customer_name == normalized_name,
+                CustomerProfile.is_deleted.is_(True),
+            )
+        )
+        profile = archived or await self.profiles.create(
             customer_name=normalized_name,
             profile={},
             status=ProfileStatus.PENDING_CONFIRMATION,
         )
+        if archived is not None:
+            profile.is_deleted = False
+            profile.profile = {}
+            profile.status = ProfileStatus.PENDING_CONFIRMATION
+            profile.confirmed_by_id = None
+            profile.confirmed_at = None
         await self.session.commit()
         await self.session.refresh(profile)
         return await self.get(profile.id), True
@@ -43,6 +64,31 @@ class CustomerProfileService:
         if profile is None:
             raise AppError(ErrorCode.VALIDATION_FAILED, "客户画像不存在", status_code=404)
         return profile
+
+    async def delete(self, profile_id: uuid.UUID) -> None:
+        profile = await self.get(profile_id)
+        await self._lock_name(profile.customer_name)
+        profile = await self.get(profile_id)
+        if await self.jobs.has_active_for_target(profile.id, JobType.PROFILE_GENERATION):
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED, "画像仍在生成，请等待完成后再删除", status_code=409
+            )
+        for model in (Session, ResearchTask):
+            linked = await self.session.scalar(
+                select(model.id).where(
+                    model.workspace_id == self.workspace_id,
+                    model.customer_profile_id == profile.id,
+                    model.is_deleted.is_(False),
+                ).limit(1)
+            )
+            if linked is not None:
+                raise AppError(
+                    ErrorCode.VALIDATION_FAILED,
+                    "该画像仍被方案会话或研究任务引用",
+                    status_code=409,
+                )
+        await self.profiles.soft_delete(profile)
+        await self.session.commit()
 
     async def list_profiles(
         self, *, page: int, page_size: int, keyword: str | None
@@ -89,6 +135,8 @@ class CustomerProfileService:
         source_ids: list[uuid.UUID],
         supplemental_text: str | None,
     ) -> Job:
+        profile = await self.get(profile_id)
+        await self._lock_name(profile.customer_name)
         profile = await self.get(profile_id)
         if source_ids:
             await self._replace_sources(profile, source_ids)

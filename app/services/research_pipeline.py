@@ -12,7 +12,10 @@ from app.services.ai_payload_adapter import (
 )
 from app.services.ai_run_service import persist_last_ai_run
 from app.services.research_service import (
+    EXPERT_REVIEW_STATUS,
     ResearchTaskService,
+    expert_review_skipped,
+    lock_research_task,
     mark_step_failed,
     research_task_is_terminal,
 )
@@ -85,7 +88,11 @@ async def run_research_pipeline(
                     task.evidence_snapshot["external_context"] = external_context
                 await session.commit()
 
-            if "fact_audit" in completed and task.status == ResearchTaskStatus.RESEARCHING:
+            if (
+                "fact_audit" in completed
+                and task.status == ResearchTaskStatus.RESEARCHING
+                and not expert_review_skipped(task)
+            ):
                 answers = await ResearchTaskService(session, workspace_id, user_id).expert_answers(
                     task.id
                 )
@@ -104,12 +111,16 @@ async def run_research_pipeline(
                     continue
                 result = await _run_stage(session, task, steps, stage, ai_engine, [])
                 completed.add(stage)
-                if result.get("status") == "awaiting_expert":
+                if result.get("status") == "awaiting_expert" and not expert_review_skipped(task):
                     task.status = ResearchTaskStatus.WAITING_EXPERT
                     task.stage = "waiting_expert"
                     task.progress = STAGE_PROGRESS["awaiting_expert"]
                     await session.commit()
                     return
+            await lock_research_task(session, workspace_id, task_id)
+            await session.refresh(task)
+            if research_task_is_terminal(task):
+                return
             task.status = ResearchTaskStatus.COMPLETED
             task.stage = "completed"
             task.progress = 100
@@ -205,7 +216,10 @@ async def _run_stage(session, task, steps, stage, ai_engine, expert_answers) -> 
     task.research_plan = result.get("research_plan") or task.research_plan
     task.findings = result.get("findings") or task.findings
     task.routes = result.get("routes") or task.routes
+    skipped = expert_review_skipped(task)
     task.audit = result.get("audit") or task.audit
+    if skipped:
+        task.audit = {**(task.audit or {}), EXPERT_REVIEW_STATUS: "skipped"}
     expert_context = result.get("expert_context") or {}
     task.knowledge_gaps = expert_context.get("knowledge_gaps") or task.knowledge_gaps
     task.expert_questions = expert_context.get("questions") or task.expert_questions

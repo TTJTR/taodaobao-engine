@@ -141,7 +141,7 @@ async def submit_rehearsal_turn(
 ) -> dict:
     answered, next_turn = await RehearsalService(
         session, workspace_id, current_user.id, ai_workflow
-    ).submit_turn(rehearsal_id, payload.answer)
+    ).submit_turn(rehearsal_id, payload.answer, expected_sequence=payload.expected_sequence)
     return success_response(
         request,
         {

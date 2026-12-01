@@ -2,6 +2,7 @@ import uuid
 from datetime import UTC, datetime
 
 from sqlalchemy import text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.core.errors import AppError, ErrorCode
@@ -10,6 +11,8 @@ from app.db.models import (
     ProfileStatus,
     ResearchTask,
     ResearchTaskStatus,
+    WorkflowTask,
+    WorkflowTaskStatus,
 )
 from app.db.repositories import (
     CustomerProfileRepository,
@@ -20,6 +23,36 @@ from app.db.repositories import (
     SessionRepository,
 )
 from app.services.external_context_service import ExternalContextService
+
+RESEARCH_RESUME_KIND = "research_resume"
+EXPERT_REVIEW_STATUS = "expert_review_status"
+
+
+async def lock_research_task(session: AsyncSession, workspace_id: uuid.UUID, task_id: uuid.UUID):
+    await session.execute(
+        text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+        {"key": f"{workspace_id}:research-task:{task_id}"},
+    )
+
+
+def expert_review_skipped(task: ResearchTask) -> bool:
+    return (task.audit or {}).get(EXPERT_REVIEW_STATUS) == "skipped"
+
+
+async def enqueue_research_resume(session: AsyncSession, task: ResearchTask) -> None:
+    await session.execute(
+        insert(WorkflowTask)
+        .values(
+            workspace_id=task.workspace_id,
+            kind=RESEARCH_RESUME_KIND,
+            target_id=task.id,
+            status=WorkflowTaskStatus.QUEUED,
+            stage="queued",
+            trace_id=task.trace_id,
+            available_at=datetime.now(UTC),
+        )
+        .on_conflict_do_nothing(index_elements=[WorkflowTask.kind, WorkflowTask.target_id])
+    )
 
 
 class ResearchTaskService:
@@ -170,6 +203,34 @@ class ResearchTaskService:
         await self.session.refresh(task)
         return task
 
+    async def delete(self, task_id: uuid.UUID) -> None:
+        await self.get(task_id)
+        await self._lock_task(task_id)
+        task = await self.get(task_id)
+        if not research_task_is_terminal(task):
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED, "请先取消研究，再删除任务", status_code=409
+            )
+        await self.tasks.soft_delete(task)
+        await self.session.commit()
+
+    async def continue_without_expert(self, task_id: uuid.UUID) -> ResearchTask:
+        await self._lock_task(task_id)
+        task = await self.get(task_id)
+        if expert_review_skipped(task):
+            return task
+        if task.status != ResearchTaskStatus.WAITING_EXPERT:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED, "只有等待专家的研究可以跳过此步骤", status_code=409
+            )
+        task.audit = {**(task.audit or {}), EXPERT_REVIEW_STATUS: "skipped"}
+        task.status = ResearchTaskStatus.RESEARCHING
+        task.stage = "expert_review_skipped"
+        await enqueue_research_resume(self.session, task)
+        await self.session.commit()
+        await self.session.refresh(task)
+        return task
+
     async def retry(self, task_id: uuid.UUID) -> ResearchTask:
         await self._lock_task(task_id)
         task = await self.get(task_id)
@@ -201,10 +262,7 @@ class ResearchTaskService:
         ]
 
     async def _lock_task(self, task_id: uuid.UUID) -> None:
-        await self.session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"{self.workspace_id}:research-task:{task_id}"},
-        )
+        await lock_research_task(self.session, self.workspace_id, task_id)
 
 
 def research_task_is_terminal(task: ResearchTask) -> bool:
