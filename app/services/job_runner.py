@@ -446,7 +446,8 @@ async def run_profile_job(
                     "has_supplement": bool(supplemental),
                 },
             )
-            profile.customer_name = str(draft.pop("customer_name", profile.customer_name))
+            # The profile name is user-managed. Extraction only updates the draft fields.
+            draft.pop("customer_name", None)
             current_problems = draft.pop("current_problems", [])
             draft["current_problem"] = "；".join(_as_list(current_problems)) or None
             draft.pop("profile_status", None)

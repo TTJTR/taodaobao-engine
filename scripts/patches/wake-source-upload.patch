@@ -1,0 +1,81 @@
+--- a/wake_proxy.py
++++ b/wake_proxy.py
+@@ -36,6 +36,8 @@
+ }
+ ACTIVITY_COOKIE_NAMES = ("taodaobao_session", "taodaobao_invitation")
+ VERIFY_PATH = "/api/v1/auth/invitation/verify"
++SOURCE_UPLOAD_PATH = "/api/v1/sources/upload"
++MAX_SOURCE_UPLOAD_BYTES = 10 * 1024 * 1024
+ OAUTH_START = "/api/v1/auth/feishu/start"
+ OAUTH_CALLBACK = "/api/v1/auth/feishu/callback"
+ AUTH_PATHS = {VERIFY_PATH, OAUTH_START, OAUTH_CALLBACK}
+@@ -334,12 +336,15 @@
+     def client_ip(self) -> str:
+         return self.client_address[0]
+ 
+-    def send_json(self, payload: dict, status: int = 200) -> None:
++    def send_json(self, payload: dict, status: int = 200, *, close: bool = False) -> None:
+         body = json.dumps(payload, ensure_ascii=False).encode()
+         self.send_response(status)
+         self.send_header("Content-Type", "application/json; charset=utf-8")
+         self.send_header("Content-Length", str(len(body)))
+         self.send_header("Cache-Control", "no-store")
++        if close:
++            self.close_connection = True
++            self.send_header("Connection", "close")
+         self.end_headers()
+         self.wfile.write(body)
+ 
+@@ -430,9 +435,26 @@
+         if state == RUNNING:
+             self.proxy()
+         elif state == STOPPING:
+-            self.send_json({"error": "service shutting down"}, 503)
++            self.send_json({"error": "service shutting down"}, 503, close=True)
+         else:
+-            self.send_json({"error": "service sleeping", "state": state}, 503)
++            self.send_json({"error": "service sleeping", "state": state}, 503, close=True)
++
++    def read_source_upload(self) -> bytes | None:
++        try:
++            length = int(self.headers.get("Content-Length", "0"))
++        except ValueError:
++            length = 0
++        if self.headers.get("Transfer-Encoding") or length <= 0:
++            self.send_json({"error": {"message": "上传请求缺少有效文件长度"}}, 400, close=True)
++            return None
++        if length > MAX_SOURCE_UPLOAD_BYTES:
++            self.send_json({"error": {"message": "资料文件不能超过 10 MiB"}}, 413, close=True)
++            return None
++        body = self.rfile.read(length)
++        if len(body) != length:
++            self.send_json({"error": {"message": "上传未完成，请重试"}}, 400, close=True)
++            return None
++        return body
+ 
+     def do_PUT(self) -> None:
+         self._proxy_or_sleep()
+@@ -449,7 +471,8 @@
+         if state == RUNNING:
+             self.proxy()
+         else:
+-            self.send_json({"error": "service sleeping", "state": state}, 503)
++            # The request body has not been read. Do not parse it as another request.
++            self.send_json({"error": "service sleeping", "state": state}, 503, close=True)
+ 
+     # ── 唤醒 ──
+     def verify_invitation(self) -> None:
+@@ -582,7 +605,12 @@
+             with STATE.lock:
+                 STATE.last_activity = time.time()
+         if body is None:
+-            body = self.read_body()
++            if self.command == "POST" and path == SOURCE_UPLOAD_PATH:
++                body = self.read_source_upload()
++                if body is None:
++                    return
++            else:
++                body = self.read_body()
+         headers = {k: v for k, v in self.headers.items()
+                    if k.lower() not in HOP_BY_HOP}
+         headers["Host"] = urlparse(CONFIG["upstream_url"]).netloc

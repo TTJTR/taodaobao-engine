@@ -62,7 +62,11 @@ class ResearchTaskService:
         conversation: list[dict] = []
         if session_id is not None:
             chat = await self.sessions.get(session_id)
-            if chat is None or chat.customer_profile_id != profile.id:
+            if (
+                chat is None
+                or chat.created_by_id != self.user_id
+                or chat.customer_profile_id != profile.id
+            ):
                 raise AppError(
                     ErrorCode.VALIDATION_FAILED,
                     "研究会话不存在或不属于当前客户",
@@ -111,7 +115,7 @@ class ResearchTaskService:
 
     async def get(self, task_id: uuid.UUID) -> ResearchTask:
         task = await self.tasks.get(task_id)
-        if task is None:
+        if task is None or task.created_by_id != self.user_id:
             raise AppError(ErrorCode.VALIDATION_FAILED, "研究任务不存在", status_code=404)
         return task
 
@@ -131,10 +135,13 @@ class ResearchTaskService:
         items = await self.tasks.list_filtered(
             offset=(page - 1) * page_size,
             limit=page_size,
+            user_id=self.user_id,
             status=status_value,
             profile_id=profile_id,
         )
-        total = await self.tasks.count_filtered(status=status_value, profile_id=profile_id)
+        total = await self.tasks.count_filtered(
+            user_id=self.user_id, status=status_value, profile_id=profile_id
+        )
         return items, total
 
     async def context(self, task_id: uuid.UUID) -> dict:

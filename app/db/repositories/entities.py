@@ -340,9 +340,8 @@ class MessageRepository(BaseRepository[Message]):
         return list((await self.session.scalars(statement)).all())
 
     async def next_sequence(self, session_id) -> int:
-        statement = select(func.max(Message.sequence)).where(
-            Message.session_id == session_id, *self._active_filters()
-        )
+        # Soft-deleted messages still reserve their sequence under the unique index.
+        statement = select(func.max(Message.sequence)).where(Message.session_id == session_id)
         return int(await self.session.scalar(statement) or 0) + 1
 
     async def get_for_solution_run(self, run_id) -> Message | None:
@@ -554,10 +553,11 @@ class ResearchTaskRepository(BaseRepository[ResearchTask]):
         *,
         offset: int,
         limit: int,
+        user_id,
         status: str | None = None,
         profile_id=None,
     ) -> list[ResearchTask]:
-        filters = list(self._active_filters())
+        filters = [*self._active_filters(), ResearchTask.created_by_id == user_id]
         if status:
             filters.append(ResearchTask.status == status)
         if profile_id is not None:
@@ -571,8 +571,8 @@ class ResearchTaskRepository(BaseRepository[ResearchTask]):
         )
         return list((await self.session.scalars(statement)).all())
 
-    async def count_filtered(self, *, status: str | None = None, profile_id=None) -> int:
-        filters = list(self._active_filters())
+    async def count_filtered(self, *, user_id, status: str | None = None, profile_id=None) -> int:
+        filters = [*self._active_filters(), ResearchTask.created_by_id == user_id]
         if status:
             filters.append(ResearchTask.status == status)
         if profile_id is not None:

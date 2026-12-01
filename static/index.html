@@ -78,6 +78,12 @@
     .feishu-flow{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-top:18px}.feishu-flow-step{position:relative;padding:18px 14px;border:1px solid var(--border);border-radius:16px;background:var(--surface);text-align:center}.feishu-flow-step b{display:block;margin-bottom:5px}.feishu-flow-step span{font-size:12px;color:var(--muted)}.feishu-flow-step:not(:last-child):after{content:"→";position:absolute;right:-10px;top:50%;z-index:2;color:#7e92ba;transform:translate(50%,-50%)}
     .integration-pending{display:flex;align-items:center;justify-content:space-between;gap:14px;padding-top:16px;border-top:1px solid var(--border)}.integration-pending small{color:var(--muted);line-height:1.5}.integration-pending .button[disabled]{opacity:.68;cursor:not-allowed}
     @media(max-width:900px){.feishu-collab-grid{grid-template-columns:1fr}.feishu-flow{grid-template-columns:1fr}.feishu-flow-step:not(:last-child):after{content:"↓";right:50%;top:auto;bottom:-13px;transform:translate(50%,50%)}}
+    .invite-progress{margin-top:14px}
+    .invite-progress-track{position:relative;height:5px;overflow:hidden;border-radius:999px;background:var(--border)}
+    .invite-progress-track::before{content:"";position:absolute;inset-block:0;inset-inline-start:0;width:40%;border-radius:inherit;background:var(--blue);animation:invite-progress 1.3s ease-in-out infinite alternate}
+    .invite-progress + .field-help:not(:empty){margin-top:8px}
+    @keyframes invite-progress{from{transform:translateX(-35%)}to{transform:translateX(185%)}}
+    @media(prefers-reduced-motion:reduce){.invite-progress-track::before{width:100%;animation:none;opacity:.72}}
   </style>
   <link rel="stylesheet" href="/app-shell-v3.css">
   <link rel="icon" href="data:,">
@@ -319,8 +325,7 @@
     };
     function navIcon(name){return `<span class="nav-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round">${NAV_ICON_PATHS[name]||NAV_ICON_PATHS.home}</svg></span>`}
 
-    function injectResearchPresentationAction(){if(Store.state.view==="presentations"&&Store.state.presentation.sourceType==="research"){const source=document.querySelector(".presentation-source-head");if(source){const paragraph=source.querySelector("p"),back=source.querySelector("button");if(paragraph)paragraph.textContent=`Deep Research 任务 ${Store.state.presentation.sourceResearchTaskId} · 互动 HTML 只使用完整研究报告、证据快照与事实审计结果。`;if(back){back.dataset.view="deep";back.textContent="返回 Deep Research"}}return}const task=activeResearch();if(Store.state.view!=="deep"||task?.status!=="completed")return;const actions=document.querySelector(".v1-layout section"),target=actions?.querySelector(".v1-panel-head .inline-actions");if(!target||target.querySelector('[data-action="open-research-presentation"]'))return;const button=document.createElement("button");button.className="button primary small";button.dataset.action="open-research-presentation";button.dataset.id=task.id;button.textContent="生成互动展示";target.appendChild(button)}
-    function render(){const s=Store.state;if(!s.loggedIn){renderLogin();return}renderShell();V2Integrated.afterRender(s.view,s);injectResearchPresentationAction();Store.save()}
+    function render(){const s=Store.state;if(!s.loggedIn){renderLogin();return}renderShell();V2Integrated.afterRender(s.view,s);Store.save()}
     let invitationVerified=false,invitationGate={required:true,loaded:false},authModes={local:false,feishu:false,demo_data:false,loaded:false};
     function renderLogin(){
       const gate=authModes.local
@@ -329,7 +334,7 @@
         ?`<h2>选择进入方式</h2><p>邀请码验证通过，请根据你的飞书组织身份选择入口。</p><div class="login-tip"><i>飞</i><span><b>我有飞行社账户</b><br>使用飞书 OAuth 授权，可演示云文档、多维表格、机器人与专家协作等真实联动。</span></div><button class="button primary block feishu-button" data-action="login"><span class="feishu-symbol">飞</span>飞行社成员授权登录</button><div class="login-tip"><i>演</i><span><b>我没有飞行社账户</b><br>以独立评委身份进入共享 Demo，体验预置资料和完整业务流程，不读取个人飞书数据。</span></div><button class="button block" data-action="enter-shared-demo">外部评委进入演示区域</button>`
         :invitationGate.loaded&&!invitationGate.required
           ?`<h2>使用飞书登录</h2><p>当前环境未启用邀请码门禁，可以直接继续飞书授权。</p><div class="login-tip"><i>飞</i><span><b>无需邀请码</b><br>这是服务端返回的真实门禁状态，不是前端 Mock 或绕过验证。</span></div><button class="button primary block feishu-button" data-action="login"><span class="feishu-symbol">飞</span>使用飞书授权登录</button>`
-          :`<h2>进入评委演示空间</h2><p>输入项目方提供的邀请码，直接体验淘到宝完整业务流程。</p><div class="login-tip"><i>验</i><span><b>共享演示工作区</b><br>每位评委使用独立体验身份，读取同一套比赛演示资料；无需加入“飞行社”组织。</span></div><div class="field"><label for="invite-code">评委邀请码</label><input class="input" id="invite-code" type="text" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="9" placeholder="tdb-xxxxx"><div class="field-help">短码不区分大小写；过期或共享额度用完后才会被拒绝。</div></div><button class="button primary block feishu-button" data-action="verify-invitation">验证并进入 Demo</button>`;
+          :`<h2>进入评委演示空间</h2><p>输入项目方提供的邀请码，直接体验淘到宝完整业务流程。</p><div class="login-tip"><i>验</i><span><b>共享演示工作区</b><br>每位评委使用独立体验身份，读取同一套比赛演示资料；无需加入“飞行社”组织。</span></div><div class="field"><label for="invite-code">评委邀请码</label><input class="input" id="invite-code" type="text" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" maxlength="9" placeholder="tdb-xxxxx"><div class="field-help">短码不区分大小写；过期或共享额度用完后才会被拒绝。</div></div><button class="button primary block feishu-button" data-action="verify-invitation">验证并继续</button><div id="invite-progress" class="invite-progress" hidden aria-hidden="true"><div class="invite-progress-track"></div></div><div id="invite-status" class="field-help" role="status" aria-live="polite"></div>`;
       $("#root").innerHTML=`<button class="theme-toggle theme-toggle-login" type="button" data-theme-toggle><span class="theme-toggle-glyph" aria-hidden="true"></span><span class="theme-toggle-label" data-theme-label>黑夜模式</span></button><main class="login-screen"><section class="login-visual"><div class="login-brand"><div class="brand-mark">淘</div><div><strong>淘到宝引擎</strong><small>企业经验驱动的方案副驾驶 · ${CONFIG.version}</small></div></div><h1>把分散资料，编译成<br><span>可复用的方案能力</span></h1><p>连接客户画像、历史经验和当前产品能力，让销售与售前在正确时刻找到正确依据，并清楚知道哪些内容仍需确认。</p><div class="login-mechanism"><div class="mechanism"><i>客</i><b>共享客户画像</b><small>一个客户一份画像，多个方案会话共同复用。</small></div><div class="mechanism"><i>验</i><b>经验与能力双资产</b><small>过去怎么做与现在能做什么，分别管理和校验。</small></div><div class="mechanism"><i>界</i><b>可信边界</b><small>区分企业事实、企业能力、AI推断和待确认信息。</small></div></div></section><section class="login-pane"><div class="login-card">${gate}<div class="login-foot">访问凭证由后端安全会话保存。<br>前端不会保存邀请码、飞书密钥或 AI API Key。</div></div></section></main>`;
       globalThis.TaodaobaoTheme?.apply(globalThis.TaodaobaoTheme.current());
     }
@@ -386,20 +391,43 @@
     }
     function presentationDocument(run){if(!run?.artifact?.html)return"";const css=run.artifact.css||"",style=`<style>${css}</style>`;return run.artifact.html.includes("</head>")?run.artifact.html.replace("</head>",`${style}</head>`):`${style}${run.artifact.html}`}
     function presentationStatus(status){return{uploaded:"已登记",parsing:"解析中",parsed:"已解析",failed:"失败",draft:"待确认",confirmed:"已确认",queued:"已排队",planning:"规划中",rendering:"渲染中",validating:"视觉校验",ready:"可交付",needs_review:"待视觉复核",stale:"上游已变更",blocked:"上游已阻断"}[status]||status||"未开始"}
-    function renderPresentations(){
-      const p=Store.state.presentation;if(!["generate","preview"].includes(p.step))p.step="generate";const run=p.run,steps=[{id:"generate",name:"生成与校验",desc:"从可信方案生成互动 HTML"},{id:"preview",name:"本机预览",desc:"由当前设备浏览器完成渲染"}],order=steps.map(x=>x.id),current=Math.max(0,order.indexOf(p.step));
-      const header=`<div class="presentation-source"><div class="presentation-source-head"><div><h3>${p.sourceTitle?esc(p.sourceTitle):"从已通过可信门禁的方案开始"}</h3><p>${p.sourceRunId?`方案运行 ${esc(p.sourceRunId)} · 不需要 PPTX，视觉方向由本次生成参数直接控制。`:"请先在“快速方案”中生成一份可发布方案，再进入互动 HTML 工作流。"}</p></div><button class="button small" data-action="navigate" data-view="quick">返回方案</button></div></div><div class="presentation-steps">${steps.map((x,i)=>`<button class="presentation-step ${i===current?"active":""} ${i<current?"complete":""}" data-action="presentation-step" data-step="${x.id}" ${i>current+1?"disabled":""}><b>${i+1}. ${x.name}</b><small>${x.desc}</small></button>`).join("")}</div>`;
-      if(!p.sourceRunId){const completed=Store.state.researchTasks.filter(x=>x.status==="completed");return `<div class="presentation-shell"><div class="presentation-source"><div class="presentation-source-head"><div><h3>从已完成的 Deep Research 生成互动展示</h3><p>选择研究任务后，系统会优先恢复已有产物；没有产物时才创建新的生成任务。</p></div><button class="button small" data-action="navigate" data-view="deep">返回 Deep Research</button></div></div><div class="presentation-grid"><section class="presentation-panel full"><h3>可用于演示的研究任务</h3><div class="reference-list">${completed.map(task=>`<div class="reference-row"><div><b>${esc(task.title)}</b><small>${esc(task.question)} · ${task.progress||0}%</small></div><button class="button primary small" data-action="open-research-presentation" data-id="${task.id}">使用此研究</button></div>`).join("")||`<div class="presentation-empty"><h3>暂无已完成研究</h3><p>互动展示必须来自已完成的 Deep Research。</p><button class="button primary" data-action="navigate" data-view="deep">去完成研究</button></div>`}</div></section></div></div>`}
-      let body="";
-      if(p.step==="source")body=`<div class="presentation-grid"><section class="presentation-panel full"><h3>上传 1–5 份历史 PPTX</h3><p>仅抽取配色、字体、版式密度与叙事顺序；不会将参考稿中的客户名、金额或案例事实带入新方案。</p><div class="reference-picker"><input id="presentation-files" type="file" accept=".pptx,application/vnd.openxmlformats-officedocument.presentationml.presentation" multiple><div style="margin-top:10px"><button class="button primary" data-action="upload-presentation-references">解析参考稿</button></div></div><div class="reference-list">${refs.map(x=>`<div class="reference-row"><div><b>${esc(x.title)}</b><small>${esc(x.page_count||0)} 页 · ${esc(x.id)}</small></div><span class="badge ${x.status==="parsed"?"verified":"pending"}">${presentationStatus(x.status)}</span></div>`).join("")||`<div class="readonly-note">当前尚未添加参考稿。服务不可用时会显式停止，不会生成模拟解析结果。</div>`}</div>${refs.some(x=>x.status==="parsed")?`<div style="margin-top:12px"><button class="button purple" data-action="generate-style-profile">生成风格画像</button></div>`:""}</section></div>`;
-      else if(p.step==="profile"){
-        const visual=profile?.visual_json||{},narrative=profile?.narrative_json||{},colors=Object.values(visual.palette||{});
-        body=`<div class="presentation-grid"><section class="presentation-panel"><h3>视觉规则</h3><p>从参考稿统计提取，并与新内容长度约束共同使用。</p><div class="profile-facts"><div class="profile-fact"><span>主题色</span><div class="profile-swatches">${colors.map(x=>`<i class="profile-swatch" style="background:${esc(x)}"></i>`).join("")||"待生成"}</div></div><div class="profile-fact"><span>版式语法</span><b>${esc((visual.layout_grammar||[]).join(" / ")||"待生成")}</b></div><div class="profile-fact"><span>内容密度</span><b>${esc(visual.density||"待生成")}</b></div></div></section><section class="presentation-panel"><h3>叙事规则</h3><p>业务内容仍来自当前可信方案，参考稿只提供如何表达。</p><div class="profile-facts"><div class="profile-fact"><span>结构</span><b>${esc(narrative.structure||"待生成")}</b></div><div class="profile-fact"><span>语言</span><b>${esc(narrative.language||"zh-CN")}</b></div><div class="profile-fact"><span>复制事实</span><b>${narrative.fact_copying_from_reference?"允许":"禁止"}</b></div></div></section><section class="presentation-panel full"><h3>规则冲突</h3>${(profile?.conflict_notes||[]).map(x=>`<div class="profile-conflict">${esc(x)}</div>`).join("")||`<div class="readonly-note">未发现需要人工确认的规则冲突。</div>`}<div style="margin-top:12px;display:flex;gap:8px;justify-content:flex-end">${profile?.conflict_notes?.length?`<button class="button" data-action="resolve-style-conflicts">采用推荐解决方案</button>`:""}<button class="button primary" data-action="confirm-style-profile" ${profile?.status==="confirmed"?"disabled":""}>${profile?.status==="confirmed"?"已确认":"确认风格画像"}</button></div></section></div>`
+    const presentationInProgress=new Set(["queued","planning","rendering","validating"]);
+
+    function researchHtmlReadiness(task){
+      if(task?.html_readiness)return task.html_readiness;
+      if(!task)return {can_generate:false,reason:"请先选择一条 Deep Research。"};
+      if(task.status==="failed")return {can_generate:false,reason:"研究失败，请先返回研究重试。"};
+      if(task.status==="cancelled")return {can_generate:false,reason:"此研究已取消。"};
+      if(!task.findings?.some(finding=>String(finding.text||"").trim())){
+        return {can_generate:false,reason:"有可展示的研究发现后即可生成 HTML。"};
       }
-      if(p.step==="generate")body=`<div class="presentation-grid"><section class="presentation-panel"><h3>互动 HTML 参数</h3><p>AI 负责视觉编排；业务事实仍逐条绑定已发布主张并经过安全审计。无需上传参考稿。</p><div class="presentation-form"><div class="field"><label>受众</label><select class="select" id="presentation-audience"><option value="客户管理层">客户管理层</option><option value="客户技术团队">客户技术团队</option><option value="内部评审">内部评审</option></select></div><div class="field"><label>视觉方向</label><select class="select" id="presentation-visual-direction"><option value="暖白咨询、编辑部式商业叙事">暖白咨询</option><option value="高留白、瑞士网格、克制的企业蓝">瑞士网格</option><option value="杂志编排、大字号、单色几何">编辑部杂志</option></select></div></div><div class="readonly-note">生成发生在后台 Worker；生成完成后，排版、动画和交互均由访问者当前设备的浏览器执行，不占用服务器渲染资源。</div><div style="margin-top:12px"><button class="button primary" data-action="create-presentation" ${run?"disabled":""}>${run?"已创建生成任务":"生成互动 HTML"}</button></div></section><section class="presentation-panel"><h3>执行状态</h3><p>服务器只生成、审计、保存和分发 HTML，不启动浏览器。</p><div class="presentation-progress">${["上游门禁","事实快照","HTML 生成","安全与事实审计"].map((x,i)=>`<div class="presentation-progress-row"><b>${x}</b><span>${run?i===0?"已验证":presentationStatus(run.status):"待开始"}</span><i class="status-dot"></i></div>`).join("")}</div>${run?`<div class="presentation-meta"><span>Trace ${esc(run.trace_id)}</span><span>版本 ${esc(run.version)}</span><span>${esc(run.artifact?.provider_mode||"等待 provider")}</span></div><button class="button small" style="margin-top:10px" data-action="refresh-presentation">刷新状态</button>`:""}</section></div>`;
+      if(task.status==="completed"&&Object.keys(task.report||{}).length){
+        return {can_generate:true,kind:"formal",reason:null};
+      }
+      return {can_generate:true,kind:"draft",reason:"研究尚未完成，将按当前发现生成阶段性草稿。"};
+    }
+
+    function renderResearchPresentationPicker(tasks){
+      const rows=tasks.map(task=>{
+        const readiness=researchHtmlReadiness(task);
+        return `<div class="reference-row"><div><b>${esc(task.title)}</b><small>${esc(task.statusLabel||task.status)}${task.updated?` · ${esc(task.updated)}`:""}</small>${readiness.reason?`<small>${esc(readiness.reason)}</small>`:""}</div><button class="button ${readiness.can_generate?"primary":"soft"} small" data-action="open-research-presentation" data-id="${esc(task.id)}">${readiness.can_generate?"使用此研究":"查看生成状态"}</button></div>`;
+      }).join("");
+      return `<div class="presentation-shell"><div class="presentation-source"><div class="presentation-source-head"><div><h3>选择 Deep Research</h3><p>选择一条研究来查看已有 HTML 或生成新展示。</p></div><button class="button small" data-action="navigate" data-view="deep">返回 Deep Research</button></div></div><div class="presentation-grid"><section class="presentation-panel full"><h3>研究任务</h3><div class="reference-list">${rows||`<div class="presentation-empty"><h3>暂无研究任务</h3><button class="button primary" data-action="navigate" data-view="deep">去新建研究</button></div>`}</div></section></div></div>`;
+    }
+
+    function renderPresentations(){
+      const p=Store.state.presentation,run=p.run,tasks=Store.state.researchTasks;
+      if(!p.sourceResearchTaskId)return renderResearchPresentationPicker(tasks);
+      if(!["generate","preview"].includes(p.step))p.step="generate";
+      const task=tasks.find(item=>item.id===p.sourceResearchTaskId);
+      const readiness=researchHtmlReadiness(task),busy=p.creating||presentationInProgress.has(run?.status);
+      const steps=[{id:"generate",name:"生成与校验",desc:"从研究报告生成互动 HTML"},{id:"preview",name:"本机预览",desc:"由当前设备浏览器完成渲染"}];
+      const header=`<div class="presentation-source"><div class="presentation-source-head"><div><h3>${esc(p.sourceTitle||"Deep Research 研究报告")}</h3><p>${esc(readiness.reason||"研究报告已就绪，可用于生成互动 HTML。")}</p></div><div class="head-actions"><button class="button small" data-action="change-presentation-research">更换研究</button><button class="button small" data-action="show-presentation-research">返回此研究</button></div></div></div><div class="presentation-steps">${steps.map(x=>`<button class="presentation-step ${x.id===p.step?"active":""}" data-action="presentation-step" data-step="${x.id}" ${x.id==="preview"&&run?.status!=="ready"?"disabled":""}><b>${x.name}</b><small>${x.desc}</small></button>`).join("")}</div>`;
+      let body="";
+      if(p.step==="generate")body=`<div class="presentation-grid"><section class="presentation-panel"><h3>互动 HTML 参数</h3><p>展示内容逐条绑定当前研究快照，并经过事实和安全审计。</p><div class="presentation-form"><div class="field"><label>受众</label><select class="select" id="presentation-audience"><option value="客户管理层">客户管理层</option><option value="客户技术团队">客户技术团队</option><option value="内部评审">内部评审</option></select></div><div class="field"><label>视觉方向</label><select class="select" id="presentation-visual-direction"><option value="暖白咨询、编辑部式商业叙事">暖白咨询</option><option value="高留白、瑞士网格、克制的企业蓝">瑞士网格</option><option value="杂志编排、大字号、单色几何">编辑部杂志</option></select></div></div><div class="readonly-note">生成发生在后台 Worker；生成完成后，排版、动画和交互均由访问者当前设备的浏览器执行，不占用服务器渲染资源。</div><div style="margin-top:12px"><button class="button primary" data-action="create-presentation" ${busy||!readiness.can_generate?"disabled":""}>${busy?"生成中":readiness.kind==="draft"?"生成草稿 HTML":run?"重新生成 HTML":"生成 HTML"}</button></div></section><section class="presentation-panel"><h3>执行状态</h3><p>服务器只生成、审计、保存和分发 HTML，不启动浏览器。</p><div class="presentation-progress">${["上游门禁","事实快照","HTML 生成","安全与事实审计"].map((x,i)=>`<div class="presentation-progress-row"><b>${x}</b><span>${run?i===0?"已验证":presentationStatus(run.status):"待开始"}</span><i class="status-dot"></i></div>`).join("")}</div>${run?`<div class="presentation-meta"><span>Trace ${esc(run.trace_id)}</span><span>版本 ${esc(run.version)}</span><span>${esc(run.artifact?.provider_mode||"等待 provider")}</span></div><button class="button small" style="margin-top:10px" data-action="refresh-presentation">刷新状态</button>`:""}</section></div>`;
       else{
-        const pages=run?.spec?.pages||[],page=pages[p.selectedPage]||pages[0],blocks=page?.blocks||[],doc=presentationDocument(run),report=run?.artifact?.render_report||{};
-        body=`<div class="presentation-grid"><section class="presentation-panel full"><div class="presentation-toolbar"><div><h3>互动 HTML 预览</h3><p style="margin:3px 0 0;color:var(--sub);font-size:9px">状态：${presentationStatus(run?.status)} · ${report.fact_binding_passed?"事实绑定已通过":"等待事实审计"} · ${report.security_passed?"安全检查已通过":"等待安全检查"}</p></div><div><button class="button primary small" data-action="open-presentation-artifact" ${run?.status!=="ready"?"disabled":""}>新窗口全屏打开</button> <button class="button small" data-action="download-presentation-artifact" ${run?.status!=="ready"?"disabled":""}>下载 HTML</button></div></div><div class="presentation-preview"><aside class="presentation-pages">${pages.map((x,i)=>`<button class="presentation-page-button ${i===p.selectedPage?"active":""}" data-action="presentation-page" data-index="${i}"><b>${i+1}. ${esc(x.purpose||x.page_id)}</b><small>${(x.blocks||[]).length} 个可追溯内容块</small></button>`).join("")}</aside><div>${doc?`<iframe class="presentation-frame" title="互动 HTML 预览" sandbox="allow-scripts" srcdoc="${esc(doc)}"></iframe>`:`<div class="presentation-empty">尚无可预览产物</div>`}<div class="reference-list">${blocks.map(x=>`<div class="reference-row"><div><b>${esc(x.text)}</b><small>${esc(x.claim_id||"无主张绑定")} · ${esc(x.boundary||"")}</small></div><div><span class="badge verified">事实锁定</span></div></div>`).join("")}</div></div></div><div class="readonly-note">预览及全屏页面均在浏览器安全沙箱中运行；渲染压力位于当前设备，页面不能访问平台 Cookie、业务接口、父页面或外部网络。</div></section></div>`
+        const pages=run?.spec?.pages||[],page=pages[p.selectedPage]||pages[0],blocks=page?.blocks||[],doc=run?.status==="ready"?presentationDocument(run):"",report=run?.artifact?.render_report||{};
+        body=`<div class="presentation-grid"><section class="presentation-panel full"><div class="presentation-toolbar"><div><h3>${report.research_html_kind==="draft"?"阶段性草稿预览":"互动 HTML 预览"}</h3><p style="margin:3px 0 0;color:var(--sub);font-size:9px">状态：${presentationStatus(run?.status)} · ${report.fact_binding_passed?"事实绑定已通过":"等待事实审计"} · ${report.security_passed?"安全检查已通过":"等待安全检查"}</p></div><div><button class="button primary small" data-action="open-presentation-artifact" ${run?.status!=="ready"?"disabled":""}>新窗口全屏打开</button> <button class="button small" data-action="download-presentation-artifact" ${run?.status!=="ready"?"disabled":""}>下载 HTML</button></div></div><div class="presentation-preview"><aside class="presentation-pages">${pages.map((x,i)=>`<button class="presentation-page-button ${i===p.selectedPage?"active":""}" data-action="presentation-page" data-index="${i}"><b>${i+1}. ${esc(x.purpose||x.page_id)}</b><small>${(x.blocks||[]).length} 个可追溯内容块</small></button>`).join("")}</aside><div>${doc?`<iframe class="presentation-frame" title="互动 HTML 预览" sandbox="allow-scripts" srcdoc="${esc(doc)}"></iframe>`:`<div class="presentation-empty">尚无可预览产物</div>`}<div class="reference-list">${blocks.map(x=>`<div class="reference-row"><div><b>${esc(x.text)}</b><small>${esc(x.claim_id||"无主张绑定")} · ${esc(x.boundary||"")}</small></div><div><span class="badge verified">事实锁定</span></div></div>`).join("")}</div></div></div><div class="readonly-note">预览及全屏页面均在浏览器安全沙箱中运行；渲染压力位于当前设备，页面不能访问平台 Cookie、业务接口、父页面或外部网络。</div></section></div>`
       }
       return `<div class="presentation-shell">${header}${body}</div>`
     }
@@ -436,7 +464,7 @@
     function activeResearch(){return Store.state.researchTasks.find(x=>x.id===Store.state.activeResearchTask)||Store.state.researchTasks[0]}
     function activeCollaboration(){return Store.state.expertCollaborations.find(x=>x.id===Store.state.activeCollaboration)||Store.state.expertCollaborations[0]}
     function renderDeep(){const s=Store.state,task=activeResearch(),stages=["需求分析","经验检索","能力检索","方案编排","事实审计"];return `<div class="page"><div class="page-head"><div><h2>Deep Research</h2><p>复杂问题进入多阶段研究；每次运行固定证据快照，并清楚展示知识缺口、失败状态与可信边界。</p></div><div class="head-actions"><button class="button" data-action="refresh-research">刷新</button><button class="button primary" data-action="new-research">＋ 新建研究</button></div></div><div class="metrics"><div class="metric"><span>全部任务</span><b>${s.researchTasks.length}</b></div><div class="metric"><span>研究中</span><b>${s.researchTasks.filter(x=>["queued","planning","researching","synthesizing"].includes(x.status)).length}</b></div><div class="metric warn"><span>等待专家</span><b>${s.researchTasks.filter(x=>x.status==="waiting_expert").length}</b></div><div class="metric"><span>已完成</span><b>${s.researchTasks.filter(x=>x.status==="completed").length}</b></div></div><div class="v1-layout"><aside class="v1-panel"><div class="v1-panel-head"><div><h3>研究任务</h3><p>选择任务查看阶段与研究报告</p></div></div><div class="v1-list">${s.researchTasks.map(x=>`<button class="v1-list-item ${task?.id===x.id?"active":""}" data-action="select-research" data-id="${x.id}"><strong>${esc(x.title)}</strong><small>${esc(x.question)}</small><div class="v1-list-meta"><span class="badge ${researchBadge(x.status)}">${esc(x.statusLabel)}</span><span>${x.progress||0}%</span></div><div class="progress-track"><i style="width:${Math.max(0,Math.min(100,x.progress||0))}%"></i></div></button>`).join("")||`<div class="v1-empty"><b>还没有研究任务</b><p>选择一份已确认客户画像，发起第一个复杂问题研究。</p><button class="button primary small" data-action="new-research">新建研究</button></div>`}</div></aside><section class="v1-panel">${task?renderResearchDetail(task,stages):`<div class="v1-empty"><b>选择一个研究任务</b><p>这里会展示阶段进度、证据快照、知识缺口和最终研究报告。</p></div>`}</section></div></div>`}
-    function renderResearchDetail(task,stages){const stepMap=new Map((task.steps||[]).map(x=>[x.stage,x])),report=task.report||{},reportText=report.summary||report.executive_summary||report.conclusion||report.content||"研究完成后将在这里生成可追溯报告。";return `<div class="v1-panel-head"><div><span class="badge ${researchBadge(task.status)}">${esc(task.statusLabel)}</span><h3 style="font-size:18px;margin-top:9px">${esc(task.title)}</h3><p>${esc(task.question)}</p></div><div class="inline-actions">${task.status==="failed"?`<button class="button small" data-action="retry-research" data-id="${task.id}">重试</button>`:""}${["queued","planning","researching","synthesizing"].includes(task.status)?`<button class="button danger small" data-action="cancel-research" data-id="${task.id}">取消</button>`:""}<button class="button purple small" data-action="start-expert" data-id="${task.id}" ${task.status==="cancelled"||task.status==="failed"?"disabled":""}>发起专家协作</button></div></div><div class="state-strip"><div><b>阶段：${esc(task.stage||"等待启动")}</b><br><span>Trace ID：<span class="mono">${esc(task.trace_id||"-")}</span></span></div><strong>${task.progress||0}%</strong></div><div class="stage-list">${stages.map((name,index)=>{const step=(task.steps||[])[index]||stepMap.get(name),done=step?.status==="completed"||((task.progress||0)>=(index+1)*20),active=!done&&((task.progress||0)>=index*20);return`<div class="stage-item ${done?"done":active?"active":""}"><b>${index+1}. ${name}</b><small>${step?.status||done?"已处理":"等待中"}</small></div>`}).join("")}</div><div class="research-summary"><div class="research-stat"><span>历史经验命中</span><b>${task.evidence_snapshot?.experiences?.length||0}</b></div><div class="research-stat"><span>原子能力命中</span><b>${task.evidence_snapshot?.capabilities?.length||0}</b></div><div class="research-stat"><span>知识缺口</span><b>${task.knowledge_gaps?.length||0}</b></div></div>${task.error_summary?`<div class="error-box"><b>${esc(task.error_code||"研究失败")}</b><br>${esc(task.error_summary)}</div>`:""}<h4 class="section-title">知识缺口与待确认问题</h4><div class="gap-list">${(task.knowledge_gaps||[]).map(x=>`<div class="gap-item">${esc(x)}</div>`).join("")||`<div class="checkbox-note">当前没有记录知识缺口。</div>`}</div><div class="report-card"><h3>研究报告</h3><p>${esc(typeof reportText==="string"?reportText:JSON.stringify(reportText))}</p>${task.research_document_url?`<p><a class="button soft small" href="${esc(task.research_document_url)}" target="_blank" rel="noreferrer">打开飞书研究文档</a></p>`:""}<div class="definition-note">报告严格区分历史事实、企业能力、AI 推断和待确认信息；历史答案保留独立证据快照。</div></div>`}
+    function renderResearchDetail(task,stages){const html=researchHtmlReadiness(task),stepMap=new Map((task.steps||[]).map(x=>[x.stage,x])),report=task.report||{},reportText=report.summary||report.executive_summary||report.conclusion||report.content||"研究完成后将在这里生成可追溯报告。";return `<div class="v1-panel-head"><div><span class="badge ${researchBadge(task.status)}">${esc(task.statusLabel)}</span><h3 style="font-size:18px;margin-top:9px">${esc(task.title)}</h3><p>${esc(task.question)}</p></div><div class="inline-actions"><button class="button ${html.can_generate?"primary":"soft"} small" data-action="open-research-presentation" data-id="${esc(task.id)}">${html.can_generate?(html.kind==="draft"?"生成草稿 HTML":"生成 HTML"):"查看 HTML 状态"}</button>${task.status==="failed"?`<button class="button small" data-action="retry-research" data-id="${task.id}">重试</button>`:""}${["queued","planning","researching","synthesizing"].includes(task.status)?`<button class="button danger small" data-action="cancel-research" data-id="${task.id}">取消</button>`:""}<button class="button purple small" data-action="start-expert" data-id="${task.id}" ${task.status==="cancelled"||task.status==="failed"?"disabled":""}>发起专家协作</button></div></div><div class="state-strip"><div><b>阶段：${esc(task.stage||"等待启动")}</b><br><span>Trace ID：<span class="mono">${esc(task.trace_id||"-")}</span></span></div><strong>${task.progress||0}%</strong></div><div class="stage-list">${stages.map((name,index)=>{const step=(task.steps||[])[index]||stepMap.get(name),done=step?.status==="completed"||((task.progress||0)>=(index+1)*20),active=!done&&((task.progress||0)>=index*20);return`<div class="stage-item ${done?"done":active?"active":""}"><b>${index+1}. ${name}</b><small>${step?.status||done?"已处理":"等待中"}</small></div>`}).join("")}</div><div class="research-summary"><div class="research-stat"><span>历史经验命中</span><b>${task.evidence_snapshot?.experiences?.length||0}</b></div><div class="research-stat"><span>原子能力命中</span><b>${task.evidence_snapshot?.capabilities?.length||0}</b></div><div class="research-stat"><span>知识缺口</span><b>${task.knowledge_gaps?.length||0}</b></div></div>${task.error_summary?`<div class="error-box"><b>${esc(task.error_code||"研究失败")}</b><br>${esc(task.error_summary)}</div>`:""}<h4 class="section-title">知识缺口与待确认问题</h4><div class="gap-list">${(task.knowledge_gaps||[]).map(x=>`<div class="gap-item">${esc(x)}</div>`).join("")||`<div class="checkbox-note">当前没有记录知识缺口。</div>`}</div><div class="report-card"><h3>研究报告</h3><p>${esc(typeof reportText==="string"?reportText:JSON.stringify(reportText))}</p>${task.research_document_url?`<p><a class="button soft small" href="${esc(task.research_document_url)}" target="_blank" rel="noreferrer">打开飞书研究文档</a></p>`:""}<div class="definition-note">报告严格区分历史事实、企业能力、AI 推断和待确认信息；历史答案保留独立证据快照。</div></div>`}
     function renderExperts(){const s=Store.state,item=activeCollaboration();return `<div class="page"><div class="page-head"><div><h2>专家协作</h2><p>只能从 Deep Research 发起；员工确认专家与问题后，飞书机器人才能建群并同步同一份研究上下文。</p></div><div class="head-actions"><button class="button" data-action="refresh-collaborations">刷新</button><button class="button primary" data-action="pick-research">从研究任务发起</button></div></div><div class="v1-layout"><aside class="v1-panel"><div class="v1-panel-head"><div><h3>协作记录</h3><p>一个研究任务同时只有一个进行中协作</p></div></div><div class="v1-list">${s.expertCollaborations.map(x=>{const task=s.researchTasks.find(t=>t.id===x.research_task_id);return`<button class="v1-list-item ${item?.id===x.id?"active":""}" data-action="select-collaboration" data-id="${x.id}"><strong>${esc(x.group_name)}</strong><small>${esc(task?.title||x.research_task_id)}</small><div class="v1-list-meta"><span class="badge ${["group_created","sent","closed"].includes(x.status)?"verified":x.status==="failed"?"rejected":"pending"}">${esc(x.statusLabel)}</span><span>${esc(x.updated)}</span></div></button>`}).join("")||`<div class="v1-empty"><b>暂无专家协作</b><p>先完成或推进一项 Deep Research，再选择该任务发起协作。</p></div>`}</div></aside><section class="v1-panel">${item?renderCollaborationDetail(item):`<div class="v1-empty"><b>选择一条协作记录</b><p>系统只推荐真实 PRD 作者、历史方案作者、经验贡献者或审核人。</p><button class="button primary small" data-action="pick-research">选择研究任务</button></div>`}</section></div></div>`}
     function renderCollaborationDetail(item){const candidates=item.candidate_records||[],questions=item.questions||[],editable=["draft","awaiting_confirmation"].includes(item.status),hasSelection=(item.selected_expert_ids||[]).length>0,hasQuestion=questions.some(q=>(q.question||"").trim());return `<div class="v1-panel-head"><div><span class="badge ${["group_created","sent","closed"].includes(item.status)?"verified":item.status==="failed"?"rejected":"pending"}">${esc(item.statusLabel)}</span><h3 style="font-size:18px;margin-top:9px">${esc(item.group_name)}</h3><p>研究任务 <span class="mono">${esc(item.research_task_id)}</span></p></div>${item.feishu_group_id?`<span class="badge verified">飞书群已创建</span>`:""}</div><div class="field"><label>协作群名称</label><input class="input" id="collab-group-name" value="${esc(item.group_name)}" ${editable?"":"disabled"}></div><h4 class="section-title">推荐专家（最多 3 人）</h4>${candidates.length?candidates.map(x=>{const id=x.candidate_id||x.id,selected=(item.selected_expert_ids||[]).includes(String(id)),contributions=x.contributions||[];return`<label class="candidate-row"><input type="checkbox" name="expert-candidate" value="${esc(id)}" ${selected?"checked":""} ${editable?"":"disabled"}><span class="expert-avatar">${esc((x.display_name||"专")[0])}</span><span><b>${esc(x.display_name||"未命名专家")}</b><small>${esc(contributions.map(c=>c.title).join("、")||x.recommendation||"来自真实资料贡献记录")}</small></span><span class="badge info">${contributions.length} 项贡献</span></label>`}).join(""):`<div class="v1-empty"><b>暂无可推荐专家</b><p>当前证据来源中没有真实作者、贡献者或审核人记录。系统不会用演示通讯录伪造专家。</p></div>`}<h4 class="section-title">待专家确认的问题</h4><div id="collab-questions">${questions.map((q,index)=>`<div class="question-row"><textarea data-question-id="${esc(q.question_id||`question-${index+1}`)}" ${editable?"":"disabled"}>${esc(q.question||"")}</textarea><span class="checkbox-note">${q.sensitive?"敏感问题 · ":""}${esc((q.required_roles||[]).join("、"))}</span></div>`).join("")||`<div class="question-row"><textarea data-question-id="question-1" ${editable?"":"disabled"} placeholder="请输入需要专家确认的问题"></textarea></div>`}</div>${item.error_summary?`<div class="error-box">${esc(item.error_summary)}</div>`:""}<div class="inline-actions" style="margin-top:14px">${editable?`<button class="button" data-action="save-collaboration" data-id="${item.id}">保存草稿</button><button class="button primary" id="confirm-collaboration-button" data-action="confirm-collaboration" data-id="${item.id}" ${candidates.length&&hasSelection&&hasQuestion?"":"disabled"}>确认专家并创建飞书群</button>`:""}${item.feishu_document_url?`<a class="button soft" href="${esc(item.feishu_document_url)}" target="_blank" rel="noreferrer">打开研究文档</a>`:""}</div><div class="definition-note">专家回复只会返回原研究任务；只有员工主动选择沉淀并人工审核后，才能进入经验库。</div>`}
     const renderResearchDetailFromServer=renderResearchDetail;
@@ -552,7 +580,60 @@
     function showNewResearch(){const confirmed=Store.state.customers.filter(x=>x.status==="已确认");openModal(`<div class="modal-head"><div><h2>新建 Deep Research</h2><p>复杂问题才进入多阶段研究，运行后保留独立证据快照。</p></div><button class="close" data-action="close-modal">×</button></div><div class="modal-body">${confirmed.length?`<div class="field"><label>已确认客户画像</label><select class="select" id="research-profile">${confirmed.map(x=>`<option value="${x.id}">${esc(x.name)}</option>`).join("")}</select></div><div class="field"><label>研究标题</label><input class="input" id="research-title" placeholder="例如：单产线智能质检试点研究"></div><div class="field"><label>复杂问题</label><textarea class="textarea" id="research-question" placeholder="描述需要多阶段检索、路线比较和事实审计的问题"></textarea></div><div class="field"><label>完成条件（每行一条，最多 8 条）</label><textarea class="textarea" id="research-conditions" placeholder="形成可实施路线\n列出关键风险与待确认信息"></textarea></div>`:`<div class="v1-empty"><b>没有已确认客户画像</b><p>Deep Research 必须读取已确认的长期客户画像。请先到客户画像页完成确认。</p><button class="button" data-action="navigate" data-view="customers">去确认画像</button></div>`}</div><div class="modal-foot"><button class="button" data-action="close-modal">取消</button>${confirmed.length?`<button class="button primary" data-action="create-research">启动研究</button>`:""}</div>`,true)}
     function showResearchPicker(){const available=Store.state.researchTasks.filter(x=>!["failed","cancelled"].includes(x.status));openModal(`<div class="modal-head"><div><h2>选择 Deep Research 任务</h2><p>专家协作将读取研究对话、研究文档、客户画像、证据快照和知识缺口。</p></div><button class="close" data-action="close-modal">×</button></div><div class="modal-body"><div class="pick-list">${available.map(x=>`<button class="pick-item" style="text-align:left;background:#fff" data-action="choose-research-for-expert" data-id="${x.id}"><span class="expert-avatar">研</span><span class="grow"><b>${esc(x.title)}</b><small>${esc(x.question)} · ${esc(x.statusLabel)}</small></span><span class="badge ${researchBadge(x.status)}">${x.progress||0}%</span></button>`).join("")||`<div class="v1-empty"><b>暂无可用研究任务</b><p>请先发起 Deep Research。</p></div>`}</div></div>`,true)}
     async function loadWorkspace(){Store.state.user=await Services.login();let bitableStatus=null;[Store.state.runtime,Store.state.documents,Store.state.customers,Store.state.experiences,Store.state.capabilities,Store.state.sessions,Store.state.researchTasks,Store.state.expertCollaborations,Store.state.runtimeTasks,Store.state.modelConnections,bitableStatus]=await Promise.all([Services.health(),Services.listSources(),Services.listProfiles(),Services.listExperiences(),Services.listCapabilities(),Services.listSessions(),Services.listResearchTasks(),Services.listCollaborations(),Services.listRuntimeTasks(),Services.listModelConnections(),Services.getBitableSyncStatus().catch(()=>null)]);Store.state.bitableSync=bitableStatus||Store.state.bitableSync||null;for(const source of Store.state.documents){if(sourceIsProcessing(source))trackSourceJob(source.jobId)}Store.state.activeResearchTask=Store.state.activeResearchTask||Store.state.researchTasks[0]?.id||null;Store.state.activeCollaboration=Store.state.activeCollaboration||Store.state.expertCollaborations[0]?.id||null;const session=Store.state.sessions.find(x=>x.id===Store.state.activeSession)||Store.state.sessions[0]||null;Store.state.activeSession=session?.id||null;Store.state.activeCustomer=session?.customerId||Store.state.customers.find(x=>x.id===Store.state.activeCustomer)?.id||Store.state.customers[0]?.id||null;if(!PAGE_META[Store.state.view])Store.state.view="dashboard"}
-    async function verifyInvitationAndContinue(){const button=$("[data-action='verify-invitation']"),invitationCode=$("#invite-code")?.value.trim();if(!invitationCode)return toast("请先输入邀请码");button.disabled=true;button.innerHTML=`<span class="thinking"><i></i><i></i><i></i></span> 正在验证`;try{await Services.verifyInvitation(invitationCode);invitationVerified=true;render();toast("邀请码验证通过，请选择进入方式")}catch(e){toast(e.code==="INVITE_CODE_INVALID"?"邀请码无效、已过期或共享额度已用完":e.message);button.disabled=false;button.textContent="验证并继续"}}
+    const invitationProgressLabels={
+      starting_app:"正在启动应用服务…",
+      waiting_app_health:"正在等待应用就绪…",
+      starting_worker:"正在启动后台任务服务…"
+    };
+
+    function watchInvitationProgress(status){
+      const controller=new AbortController();
+      let timer;
+      async function poll(){
+        try{
+          const response=await fetch("/__wake/status",{cache:"no-store",signal:controller.signal});
+          if(response.ok){
+            const {state,progress}=await response.json();
+            const label=state==="starting"?invitationProgressLabels[progress]||"正在启动服务…"
+              :state==="running"?"正在完成邀请码验证…"
+              :state==="stopping"?"正在等待服务重新启动…":"正在验证邀请码…";
+            if(!controller.signal.aborted&&status.textContent!==label)status.textContent=label;
+          }
+        }catch{}
+        if(!controller.signal.aborted)timer=setTimeout(poll,650);
+      }
+      timer=setTimeout(poll,300);
+      return ()=>{clearTimeout(timer);controller.abort()};
+    }
+
+    async function verifyInvitationAndContinue(){
+      const button=$("[data-action='verify-invitation']"),input=$("#invite-code"),status=$("#invite-status"),progress=$("#invite-progress");
+      if(!button||button.disabled)return;
+      const invitationCode=input.value.trim();
+      if(!invitationCode){status.textContent="请输入邀请码。";input.focus();return}
+      button.disabled=true;
+      input.disabled=true;
+      button.textContent="请稍候";
+      progress.hidden=false;
+      status.textContent="正在验证邀请码…";
+      const stopWatching=watchInvitationProgress(status);
+      try{
+        await Services.verifyInvitation(invitationCode);
+        input.value="";
+        invitationVerified=true;
+        render();
+        $("[data-action='login']")?.focus();
+      }catch(e){
+        status.textContent=e.code==="INVITE_CODE_INVALID"?"邀请码无效、已过期或共享额度已用完。":e.message;
+        button.disabled=false;
+        input.disabled=false;
+        button.textContent="验证并继续";
+        input.focus();
+      }finally{
+        stopWatching();
+        progress.hidden=true;
+      }
+    }
     async function enterSharedDemo(){const button=$("[data-action='enter-shared-demo']");button.disabled=true;button.innerHTML=`<span class="thinking"><i></i><i></i><i></i></span> 正在进入演示区域`;try{await Services.startDemoSession();await loadWorkspace();Store.state.loggedIn=true;Store.save();render();toast("已进入淘到宝共享演示工作区")}catch(e){toast(e.code==="INVITE_CODE_INVALID"?"本次验证已失效，请重新输入邀请码":e.message);invitationVerified=false;render()}}
     async function doLocalLogin(){const button=$("[data-action='local-login']"),username=$("#local-username")?.value.trim(),password=$("#local-password")?.value;if(!username||!password)return toast("请输入本地管理员用户名和密码");button.disabled=true;button.innerHTML=`<span class="thinking"><i></i><i></i><i></i></span> 正在登录`;try{await Services.localLogin(username,password);await loadWorkspace();Store.state.loggedIn=true;Store.save();render();toast("已进入本地工作区")}catch(e){button.disabled=false;button.textContent="进入本地工作区";toast(e.message)}}
     async function doLogin(){const button=$("[data-action='login']");button.disabled=true;button.innerHTML=`<span class="thinking"><i></i><i></i><i></i></span> 正在连接飞书`;try{await loadWorkspace();Store.state.loggedIn=true;Store.save();render();toast("已进入企业工作空间")}catch(e){if(e.status===401||e.code==="AUTH_REQUIRED"){try{const auth=await Services.startLogin();if(auth.authorization_url){Store.state.loggedIn=true;Store.save();location.href=auth.authorization_url;return}}catch(authError){Store.state.loggedIn=false;Store.save();toast(authError.code==="INVITE_CODE_INVALID"?"请先验证有效邀请码":authError.message)}}else toast(e.message);button.disabled=false;button.innerHTML=`<span class="feishu-symbol">飞</span>使用飞书授权登录`}}
@@ -572,7 +653,81 @@
 
     async function pollPresentationReference(id){for(let i=0;i<90;i++){await delay(800);const item=await Services.getPresentationReference(id),index=Store.state.presentation.references.findIndex(x=>x.id===id);if(index>=0)Store.state.presentation.references[index]=item;Store.save();if(Store.state.view==="presentations")render();if(["parsed","failed"].includes(item.status))return item}throw new Error("参考稿解析超时，请稍后刷新")}
     async function pollStyleProfile(id){for(let i=0;i<90;i++){await delay(800);const item=await Services.getStyleProfile(id);Store.state.presentation.styleProfile=item;Store.save();if(Store.state.view==="presentations")render();if(item.visual_json&&Object.keys(item.visual_json).length)return item}throw new Error("风格画像生成超时，请稍后刷新")}
-    async function pollPresentation(id){for(let i=0;i<150;i++){await delay(1000);const item=await Services.getPresentation(id);Store.state.presentation.run=item;if(["ready","needs_review","failed","stale","blocked"].includes(item.status))Store.state.presentation.step="preview";Store.save();if(Store.state.view==="presentations")render();if(["ready","needs_review","failed","stale","blocked"].includes(item.status)){toast(item.status==="ready"?"演示稿已通过校验":"演示稿已生成，请查看当前状态");return item}}throw new Error("演示稿生成超时，请稍后刷新")}
+    let presentationSelection=0;
+
+    async function openResearchPresentation(button){
+      const selection=++presentationSelection,id=button.dataset.id;
+      button.disabled=true;
+      try{
+        const [task,existing]=await Promise.all([
+          Services.getResearchTask(id),
+          Services.getLatestResearchPresentation(id).catch(error=>{
+            if(error.status===404)return null;
+            throw error;
+          })
+        ]);
+        if(selection!==presentationSelection)return;
+        const index=Store.state.researchTasks.findIndex(item=>item.id===id);
+        if(index>=0)Store.state.researchTasks[index]=task;
+        Store.state.presentation={
+          ...structuredClone(SEED.presentation),sourceResearchTaskId:id,sourceRunId:id,
+          sourceTitle:task.title,step:existing?.status==="ready"?"preview":"generate",run:existing
+        };
+        Store.state.view="presentations";
+        render();
+        window.scrollTo(0,0);
+        if(presentationInProgress.has(existing?.status))watchPresentation(existing.id);
+      }catch(error){
+        if(selection===presentationSelection)toast(error.message);
+      }finally{
+        button.disabled=false;
+      }
+    }
+
+    async function createResearchPresentation(){
+      const p=Store.state.presentation;
+      const task=Store.state.researchTasks.find(item=>item.id===p.sourceResearchTaskId);
+      if(!researchHtmlReadiness(task).can_generate||p.creating||presentationInProgress.has(p.run?.status))return;
+      const payload={
+        mode:"balanced",audience:$("#presentation-audience")?.value||"客户管理层",
+        language:"zh-CN",visual_direction:$("#presentation-visual-direction")?.value||"暖白咨询、编辑部式商业叙事"
+      };
+      p.creating=true;
+      $("[data-action='create-presentation']").disabled=true;
+      try{
+        const accepted=await Services.createInteractivePresentation(task.id,payload);
+        if(p!==Store.state.presentation)return;
+        p.run={id:accepted.presentation_id,status:accepted.status,trace_id:accepted.trace_id,version:1,render_mode:"interactive"};
+        watchPresentation(accepted.presentation_id);
+      }catch(error){
+        if(p===Store.state.presentation)toast(error.message);
+      }finally{
+        p.creating=false;
+        if(p===Store.state.presentation&&Store.state.view==="presentations")render();
+      }
+    }
+
+    function watchPresentation(id){
+      void pollPresentation(id).catch(error=>toast(error.message));
+    }
+
+    async function pollPresentation(id){
+      const p=Store.state.presentation;
+      for(let i=0;i<150;i++){
+        await delay(1000);
+        if(p!==Store.state.presentation||p.run?.id!==id)return;
+        const item=await Services.getPresentation(id);
+        if(p!==Store.state.presentation||p.run?.id!==id)return;
+        p.run=item;
+        if(item.status==="ready")p.step="preview";
+        if(Store.state.view==="presentations")render();
+        if(!presentationInProgress.has(item.status))return item;
+      }
+      throw new Error("演示稿生成超时，请稍后刷新");
+    }
+    function findPresentationBlock(blockId){return(Store.state.presentation.run?.spec?.pages||[]).flatMap(x=>x.blocks||[]).find(x=>x.block_id===blockId)}
+    function showPresentationBlockEditor(blockId){const block=findPresentationBlock(blockId);if(!block)return toast("内容块不存在");openModal(`<div class="modal-head"><div><h2>编辑演示内容块</h2><p>主张 ${esc(block.claim_id||"未绑定")} · 编辑会保留新版本和追溯关系。</p></div><button class="close" data-action="close-modal">×</button></div><div class="modal-body"><div class="field"><label>显示文本</label><textarea class="textarea" id="presentation-block-text" style="min-height:180px">${esc(block.text||"")}</textarea></div></div><div class="modal-foot"><button class="button" data-action="close-modal">取消</button><button class="button primary" data-action="save-presentation-block" data-block-id="${esc(blockId)}">保存新版本</button></div>`)}
+
     function findPresentationBlock(blockId){return(Store.state.presentation.run?.spec?.pages||[]).flatMap(x=>x.blocks||[]).find(x=>x.block_id===blockId)}
     function showPresentationBlockEditor(blockId){const block=findPresentationBlock(blockId);if(!block)return toast("内容块不存在");openModal(`<div class="modal-head"><div><h2>编辑演示内容块</h2><p>主张 ${esc(block.claim_id||"未绑定")} · 编辑会保留新版本和追溯关系。</p></div><button class="close" data-action="close-modal">×</button></div><div class="modal-body"><div class="field"><label>显示文本</label><textarea class="textarea" id="presentation-block-text" style="min-height:180px">${esc(block.text||"")}</textarea></div></div><div class="modal-foot"><button class="button" data-action="close-modal">取消</button><button class="button primary" data-action="save-presentation-block" data-block-id="${esc(blockId)}">保存新版本</button></div>`)}
 
@@ -582,7 +737,7 @@
       else if(a==="login")await doLogin();
       else if(a==="local-login")await doLocalLogin();
       else if(a==="logout"){try{await Services.logout()}catch(e){if(e.status!==401)return toast(e.message)}Store.state.loggedIn=false;Store.state.user=null;Store.save();render()}
-      else if(a==="navigate"){Store.state.view=button.dataset.view;closeModal();render();window.scrollTo(0,0)}
+      else if(a==="navigate"){presentationSelection++;Store.state.view=button.dataset.view;closeModal();render();window.scrollTo(0,0)}
       else if(a==="new-research")showNewResearch();
       else if(a==="create-research")await createResearch();
       else if(a==="select-research"){Store.state.activeResearchTask=button.dataset.id;await refreshResearch(button.dataset.id)}
@@ -621,16 +776,43 @@
       else if(a==="send-follow")await sendFollow();
       else if(a==="start-rehearsal-from-solution")await V2Integrated.startFromContext({solution_run_id:button.dataset.runId,customer_profile_id:button.dataset.profileId})
       else if(a==="start-rehearsal-from-research")await V2Integrated.startFromContext({research_task_id:button.dataset.id,customer_profile_id:button.dataset.profileId})
-      else if(a==="open-research-presentation"){const task=Store.state.researchTasks.find(x=>x.id===button.dataset.id);let existing=null;try{existing=await Services.getLatestResearchPresentation(button.dataset.id)}catch(e){if(e.status!==404)throw e}Store.state.presentation={...structuredClone(SEED.presentation),sourceType:"research",sourceRunId:button.dataset.id,sourceResearchTaskId:button.dataset.id,sourceTitle:task?.title||"Deep Research 研究报告",step:existing?.status==="ready"?"preview":"generate",run:existing};Store.state.view="presentations";Store.save();render();window.scrollTo(0,0)}
-      else if(a==="presentation-step"){const order=["generate","preview"],target=order.indexOf(button.dataset.step),current=order.indexOf(Store.state.presentation.step);if(target<=current||target===current+1){Store.state.presentation.step=button.dataset.step;Store.save();render()}}
+      else if(a==="open-research-presentation")await openResearchPresentation(button);
+      else if(a==="change-presentation-research"){
+        presentationSelection++;
+        Store.state.presentation=structuredClone(SEED.presentation);
+        render();
+      }
+      else if(a==="show-presentation-research"){
+        Store.state.activeResearchTask=Store.state.presentation.sourceResearchTaskId;
+        Store.state.view="deep";
+        render();
+        window.scrollTo(0,0);
+      }
+      else if(a==="presentation-step"){
+        const p=Store.state.presentation;
+        if(button.dataset.step==="generate"||p.run?.status==="ready"){
+          p.step=button.dataset.step;
+          render();
+        }
+      }
       else if(a==="upload-presentation-references"){const files=[...($("#presentation-files")?.files||[])];if(!files.length)return toast("请选择 PPTX 文件");if(files.length>5)return toast("最多选择 5 份参考稿");if(files.some(x=>!x.name.toLowerCase().endsWith(".pptx")))return toast("只支持 PPTX 文件");button.disabled=true;try{for(const file of files){const item=await Services.createPresentationReference(file);Store.state.presentation.references.push(item);Store.save();render();await pollPresentationReference(item.id)}toast("参考稿已解析")}catch(e){toast(e.message);render()}}
       else if(a==="generate-style-profile"){const ids=Store.state.presentation.references.filter(x=>x.status==="parsed").map(x=>x.id);if(!ids.length)return toast("没有已解析的参考稿");button.disabled=true;try{const profile=await Services.generateStyleProfile(ids,`${Store.state.presentation.sourceTitle||"方案"}·历史风格`);Store.state.presentation.styleProfile=profile;Store.state.presentation.step="profile";Store.save();render();await pollStyleProfile(profile.id);toast("风格画像已生成")}catch(e){toast(e.message);render()}}
       else if(a==="resolve-style-conflicts"){try{Store.state.presentation.styleProfile=await Services.resolveStyleProfile(Store.state.presentation.styleProfile);Store.save();render();toast("已记录冲突解决方案")}catch(e){toast(e.message)}}
       else if(a==="confirm-style-profile"){try{Store.state.presentation.styleProfile=await Services.confirmStyleProfile(Store.state.presentation.styleProfile);Store.state.presentation.step="generate";Store.save();render();toast("风格画像已确认")}catch(e){toast(e.message)}}
-      else if(a==="create-presentation"){const p=Store.state.presentation;button.disabled=true;try{const accepted=await Services.createInteractivePresentation(p.sourceResearchTaskId,{mode:"balanced",audience:$("#presentation-audience")?.value||"客户管理层",language:"zh-CN",visual_direction:$("#presentation-visual-direction")?.value||"暖白咨询、编辑部式商业叙事"});p.run={id:accepted.presentation_id,status:accepted.status,trace_id:accepted.trace_id,version:1,render_mode:"interactive"};Store.save();render();void pollPresentation(accepted.presentation_id).catch(e=>toast(e.message))}catch(e){toast(e.message);render()}}
+      else if(a==="create-presentation")await createResearchPresentation();
       else if(a==="open-presentation-artifact"){const run=Store.state.presentation.run;if(run?.id)window.open(`${API_BASE}/presentations/${encodeURIComponent(run.id)}/artifact`,"_blank","noopener,noreferrer")}
       else if(a==="download-presentation-artifact"){const run=Store.state.presentation.run;if(run?.id)window.open(`${API_BASE}/presentations/${encodeURIComponent(run.id)}/artifact?download=true`,"_blank","noopener,noreferrer")}
-      else if(a==="refresh-presentation"){try{Store.state.presentation.run=await Services.getPresentation(Store.state.presentation.run.id);Store.save();render()}catch(e){toast(e.message)}}
+      else if(a==="refresh-presentation"){
+        const p=Store.state.presentation,id=p.run?.id;
+        if(!id)return;
+        try{
+          const run=await Services.getPresentation(id);
+          if(p!==Store.state.presentation||p.run?.id!==id)return;
+          p.run=run;
+          p.step=run.status==="ready"?"preview":"generate";
+          render();
+        }catch(e){if(p===Store.state.presentation)toast(e.message)}
+      }
       else if(a==="presentation-page"){Store.state.presentation.selectedPage=Number(button.dataset.index)||0;Store.save();render()}
       else if(a==="edit-presentation-block")showPresentationBlockEditor(button.dataset.blockId);
       else if(a==="save-presentation-block"){const run=Store.state.presentation.run,text=$("#presentation-block-text")?.value.trim();if(!text)return toast("内容不能为空");try{await Services.updatePresentationBlock(run.id,button.dataset.blockId,{expected_version:run.version,text});Store.state.presentation.run=await Services.getPresentation(run.id);Store.save();closeModal();render();toast("内容块已更新")}catch(e){toast(e.message)}}
@@ -664,7 +846,16 @@
     document.addEventListener("keydown",event=>{if(event.key==="Escape"){closeModal();closeDrawer()}if((event.ctrlKey||event.metaKey)&&event.key==="Enter"){if($("#quick-query"))runQuick();else if($("#follow-input"))sendFollow()}});
     $("#modal-layer").addEventListener("click",event=>{if(event.target.id==="modal-layer")closeModal()});
     $("#drawer-layer").addEventListener("click",event=>{if(event.target.id==="drawer-layer")closeDrawer()});
-    async function bootstrap(){Store.load();const expectedSession=Store.state.loggedIn;try{authModes={...await Services.authModes(),loaded:true}}catch{authModes={local:false,feishu:false,demo_data:false,loaded:false}}try{invitationGate={...await Services.invitationStatus(),loaded:true}}catch{invitationGate={required:true,loaded:false}}try{await loadWorkspace();Store.state.loggedIn=true;Store.save()}catch(e){Store.state.loggedIn=false;Store.state.user=null;Store.save();if(expectedSession&&e.status!==401&&e.code!=="AUTH_REQUIRED")toast(e.message)}render()}
+    async function bootstrap(){Store.load();const expectedSession=Store.state.loggedIn;
+      try{
+        const response=await fetch("/__wake/status",{cache:"no-store"});
+        if(response.ok&&(await response.json()).state!=="running"){
+          Store.state.loggedIn=false;
+          render();
+          return;
+        }
+      }catch{}
+      try{authModes={...await Services.authModes(),loaded:true}}catch{authModes={local:false,feishu:false,demo_data:false,loaded:false}}try{invitationGate={...await Services.invitationStatus(),loaded:true}}catch{invitationGate={required:true,loaded:false}}try{await loadWorkspace();Store.state.loggedIn=true;Store.save()}catch(e){Store.state.loggedIn=false;Store.state.user=null;Store.save();if(expectedSession&&e.status!==401&&e.code!=="AUTH_REQUIRED")toast(e.message)}render()}
     void bootstrap();
   </script>
 </body>
