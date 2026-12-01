@@ -28,6 +28,19 @@ def test_availability_monitoring_cannot_prove_sla():
     assert result.evidence[0].value is None
 
 
+@pytest.mark.parametrize(
+    ("secondary_evidence", "expected_state"),
+    [("<=200", "supported"), ("<100", "conflicting")],
+)
+def test_numeric_limits_only_conflict_when_incompatible(secondary_evidence, expected_state):
+    requirement = "支持并发用户数>=100"
+    candidates = [
+        ({"id": "measured"}, source("支持并发用户数=150。")),
+        ({"id": "bound"}, source(f"支持并发用户数{secondary_evidence}。")),
+    ]
+    assert verify_requirement(requirement, 1, candidates).state == expected_state
+
+
 def test_redo_log_default_is_distinct_from_recommended_maximum():
     original = "# 单个 redo log 文件大小，单位 MiB，默认值 64，建议该值不超过 128。"
     candidates = [({"id": "documentation"}, source(original))]

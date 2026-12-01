@@ -150,6 +150,24 @@ def _meets(requirement: MetricStatement, evidence: MetricStatement) -> bool:
             return evidence.operator == "eq" and actual == threshold
 
 
+def _threshold_outcome(requirement: MetricStatement, evidence: MetricStatement) -> str:
+    if _meets(requirement, evidence):
+        return "met"
+
+    complements = {
+        "ge": ("lt",),
+        "gt": ("le",),
+        "le": ("gt",),
+        "lt": ("ge",),
+        "eq": ("lt", "gt"),
+    }
+    incompatible = any(
+        _meets(requirement.model_copy(update={"operator": operator}), evidence)
+        for operator in complements.get(requirement.operator, ())
+    )
+    return "below_requirement" if incompatible else "unverifiable"
+
+
 _RECOVERY = re.compile(
     r"(?<![a-z0-9_])(?P<metric>RPO|RTO)(?![a-z_])\s*(?:时间\s*)?(?:(?:必须|应当|应|须)\s*)?"
     r"(?P<op><=|>=|[≤≥<>=＝]|等于|为|小于|低于|不超过|大于|至少|达到)?"
@@ -230,6 +248,7 @@ def _verify_recovery(text, version, candidates, metrics) -> MatrixVerificationV1
         "below_requirement": 3,
         "scope_mismatch": 2,
         "imprecise": 1,
+        "unverifiable": 1,
         "missing_value": 0,
     }
     entries = []
@@ -267,7 +286,7 @@ def _verify_recovery(text, version, candidates, metrics) -> MatrixVerificationV1
                         and expected.value is not None
                         and not _UNSAFE.search(quote)
                     ):
-                        outcome = "met" if _meets(expected, evidence) else "below_requirement"
+                        outcome = _threshold_outcome(expected, evidence)
                 local.append(
                     MetricComparison(
                         metric=key,
@@ -359,7 +378,7 @@ def verify_requirement(
             ):
                 outcome = "scope_mismatch"
             elif requirement.value is not None and evidence.value is not None and not compound:
-                outcome = "met" if _meets(requirement, evidence) else "below_requirement"
+                outcome = _threshold_outcome(requirement, evidence)
             statements.append(EvidenceStatement(
                 **evidence.model_dump(),
                 asset_id=row["id"], source_id=str(source.id),
