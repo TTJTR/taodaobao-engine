@@ -18,6 +18,7 @@ from app.core.errors import AppError, ErrorCode
 from app.core.idempotency import IdempotencyRoute, require_idempotency_key
 from app.core.responses import success_response
 from app.db.database import get_session_factory
+from app.db.repositories import ExpertCollaborationRepository
 from app.integrations.feishu_events import (
     FeishuEventError,
     decode_event_body,
@@ -159,14 +160,12 @@ async def list_expert_collaborations(
     session: DatabaseSession,
     current_user: CurrentUser,
     workspace_id: WorkspaceId,
-    ai_engine: AIEngineDependency,
-    feishu: FeishuAdapterDependency,
     page: Annotated[int, Query(ge=1)] = 1,
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict[str, object]:
-    items, total = await ExpertCollaborationService(
-        session, workspace_id, current_user.id, ai_engine, feishu
-    ).list_items(page, page_size)
+    repository = ExpertCollaborationRepository(session, workspace_id)
+    items = await repository.list_filtered(offset=(page - 1) * page_size, limit=page_size)
+    total = await repository.count_filtered()
     return success_response(
         request,
         {

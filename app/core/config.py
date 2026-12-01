@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Literal
 from uuid import UUID
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -32,6 +32,10 @@ class Settings(BaseSettings):
     enable_feishu: bool = True
     enable_public_intelligence: bool = True
     enable_demo_data: bool = False
+    phase2_eval_mode: bool = False
+    matrix_verify_concurrency: int = Field(default=4, ge=1, le=8)
+    source_worker_lease_seconds: int = Field(default=45, ge=3, le=300)
+    solution_deadline_seconds: int = Field(default=180, ge=30, le=300)
     ai_mode: Literal["live"] = "live"
     rehearsal_ai_timeout_seconds: float = 20.0
     rehearsal_ai_max_prompt_characters: int = 36_000

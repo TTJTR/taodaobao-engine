@@ -15,6 +15,7 @@ from pydantic import Field, model_validator
 
 from app.ai.model_client import BAILIAN_BEIJING_BASE_URL, ModelClientError, load_env_file
 from app.ai.schemas.base import AISchema, NonEmptyStr
+from app.ai.token_budget import ACTIVE_TOKEN_BUDGET, TokenBudget
 
 DEFAULT_EMBEDDING_MODEL = "text-embedding-v4"
 DEFAULT_EMBEDDING_DIMENSION = 1024
@@ -171,10 +172,12 @@ class BailianEmbeddingProvider:
             "dimensions": self._settings.dimension,
             "encoding_format": "float",
         }
+        tokens = ACTIVE_TOKEN_BUDGET.get() or TokenBudget()
         last_error: ModelClientError | None = None
         for attempt in range(1, self._settings.max_retries + 2):
             try:
-                return self._request_once(payload, len(texts))
+                reservation = tokens.reserve(texts, 0)
+                return self._request_once(payload, len(texts), tokens, reservation)
             except ModelClientError as exc:
                 last_error = exc
                 if not exc.retryable or attempt > self._settings.max_retries:
@@ -188,6 +191,8 @@ class BailianEmbeddingProvider:
         self,
         payload: dict[str, object],
         expected_count: int,
+        tokens: TokenBudget,
+        reservation: int,
     ) -> list[list[float]]:
         request = urllib.request.Request(
             f"{self._settings.base_url}/embeddings",
@@ -224,6 +229,7 @@ class BailianEmbeddingProvider:
                 "Bailian embedding returned a non-JSON response",
                 code="invalid_embedding_response",
             ) from exc
+        tokens.settle(reservation, response_data, embedding=True)
         return self._parse_vectors(response_data, expected_count)
 
     def _parse_vectors(self, response_data: object, expected_count: int) -> list[list[float]]:

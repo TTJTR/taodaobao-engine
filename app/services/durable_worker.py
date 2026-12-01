@@ -8,8 +8,10 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import or_, select, text
 
 from app.api.deps import get_embedding_provider
+from app.core.config import settings
 from app.db.database import get_session_factory
 from app.db.models import (
+    JobType,
     MessageRole,
     ProcessStatus,
     SolutionRun,
@@ -46,6 +48,9 @@ async def claim_next_task(worker_id: str) -> tuple[uuid.UUID, uuid.UUID, str, uu
     session_factory = get_session_factory()
     async with session_factory() as session:
         now = datetime.now(UTC)
+        from app.services.source_task_worker import fail_expired_source_task
+
+        await fail_expired_source_task(session, now)
         statement = (
             select(WorkflowTask)
             .where(
@@ -71,7 +76,12 @@ async def claim_next_task(worker_id: str) -> tuple[uuid.UUID, uuid.UUID, str, uu
         task.attempt_count += 1
         task.lease_owner = worker_id
         task.heartbeat_at = now
-        task.lease_expires_at = now + timedelta(seconds=LEASE_SECONDS)
+        lease_seconds = (
+            settings.source_worker_lease_seconds
+            if task.kind == JobType.SOURCE_PROCESSING.value
+            else LEASE_SECONDS
+        )
+        task.lease_expires_at = now + timedelta(seconds=lease_seconds)
         await session.commit()
         return task.id, task.workspace_id, task.kind, task.target_id
 
@@ -97,6 +107,11 @@ async def process_claimed_task(
         from app.services.tender_task_worker import run_tender_parse_task
 
         await run_tender_parse_task(task_id, workspace_id, target_id)
+    elif kind == JobType.SOURCE_PROCESSING.value:
+        from app.services.source_task_worker import run_source_processing_task
+
+        await run_source_processing_task(task_id, workspace_id, target_id)
+        return
     elif kind == "open_enrich":
         from app.services.intelligence_task_worker import run_open_enrich_task
 

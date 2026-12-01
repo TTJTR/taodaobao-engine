@@ -9,7 +9,9 @@ from app.services import ai_harness as module
 
 
 def valid_solution() -> dict:
-    return {name: [] for name in module.REQUIRED_SOLUTION_SECTIONS}
+    sections = {name: [] for name in module.REQUIRED_SOLUTION_SECTIONS}
+    sections["requirement_understanding"] = [{"text": "The customer needs a pilot."}]
+    return sections
 
 
 class FlakyEngine:
@@ -100,3 +102,10 @@ async def test_harness_rejects_incomplete_eight_section_result(
     assert result is None
     assert engine.generate_solution.await_count == 2
     assert run.status == ProcessStatus.FAILED
+
+
+def test_legacy_harness_rejects_eight_empty_arrays():
+    with pytest.raises(ValueError, match="substantive content"):
+        module.AIHarness._validate_solution({
+            name: [] for name in module.REQUIRED_SOLUTION_SECTIONS
+        })

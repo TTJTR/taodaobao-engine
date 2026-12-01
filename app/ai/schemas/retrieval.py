@@ -1,4 +1,5 @@
 from datetime import datetime
+from typing import Literal
 
 from pydantic import Field, model_validator
 
@@ -9,8 +10,11 @@ from app.ai.schemas.base import AISchema, NonEmptyStr
 class SourceSnapshot(AISchema):
     source_version: NonEmptyStr
     reviewed_version: NonEmptyStr
-    permission_snapshot_id: NonEmptyStr
-    permission_valid: bool = True
+    permission_snapshot_id: NonEmptyStr | None = None
+    permission_valid: bool | None = None
+    import_scope: Literal["workspace_shared"] | None = None
+    imported_by_id: str | None = None
+    source_created_at: datetime | None = None
     available: bool = True
     invalid_reason: NonEmptyStr | None = None
     title: NonEmptyStr | None = None
@@ -21,7 +25,7 @@ class SourceSnapshot(AISchema):
 
     @model_validator(mode="after")
     def invalid_source_needs_reason(self) -> "SourceSnapshot":
-        if (not self.permission_valid or not self.available) and not self.invalid_reason:
+        if (self.permission_valid is False or not self.available) and not self.invalid_reason:
             raise ValueError("invalid or unavailable source snapshot requires invalid_reason")
         return self
 

@@ -1,5 +1,5 @@
 import uuid
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -55,6 +55,7 @@ def reset_repositories(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.mark.asyncio
 async def test_import_link_updates_one_source_and_creates_a_job_each_time() -> None:
     session = AsyncMock()
+    session.add = Mock()
     workspace_id = uuid.uuid4()
     service = module.SourceService(session, workspace_id, uuid.uuid4())
     url = "https://example.feishu.cn/docx/demo"
@@ -81,6 +82,7 @@ async def test_import_link_updates_one_source_and_creates_a_job_each_time() -> N
 @pytest.mark.asyncio
 async def test_import_text_creates_source_and_pending_job() -> None:
     session = AsyncMock()
+    session.add = Mock()
     service = module.SourceService(session, uuid.uuid4(), uuid.uuid4())
 
     result = await service.import_text(

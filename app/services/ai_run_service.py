@@ -41,7 +41,10 @@ def persist_last_ai_run(
         embedding_version=metadata.embedding_version,
         duration_ms=round(metadata.duration_ms),
         error_code=metadata.error_code,
-        input_summary=input_summary,
+        input_summary={**input_summary, **(
+            {"resource_usage": metadata.resource_usage}
+            if getattr(metadata, "resource_usage", None) else {}
+        )},
     )
     session.add(record)
     return record

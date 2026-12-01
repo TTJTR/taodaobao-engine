@@ -12,6 +12,10 @@ class CreateSessionRequest(BaseModel):
     title: str | None = Field(default=None, max_length=200)
 
 
+class ExploreSessionRequest(BaseModel):
+    content: str = Field(min_length=1, max_length=10_000)
+
+
 class CreateTurnRequest(BaseModel):
     content: str = Field(min_length=1, max_length=10_000)
     mode: Literal["quick"]

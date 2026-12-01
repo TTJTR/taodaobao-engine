@@ -92,7 +92,8 @@ def test_frontend_restores_quick_result_and_routes_html_from_research() -> None:
     assert "/research-tasks/${taskId}/interactive-presentations" in html
     assert "/research-tasks/${taskId}/interactive-presentations/latest" in html
     assert "open-research-presentation" in html
-    assert "可用于演示的研究任务" in html
+    assert "选择 Deep Research" in html
+    assert "生成草稿 HTML" in html
     assert 'existing?.status==="ready"?"preview":"generate"' in html
     assert "CONFIG.apiBase" not in html
     assert "`${API_BASE}/presentations/${encodeURIComponent(run.id)}/artifact`" in html

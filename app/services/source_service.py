@@ -1,5 +1,6 @@
 import uuid
 from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
 
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -7,6 +8,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.errors import AppError, ErrorCode
 from app.db.models import (
     Capability,
+    CustomerProfile,
     Experience,
     Job,
     JobType,
@@ -17,14 +19,63 @@ from app.db.models import (
     SourcePurpose,
     SourceStatus,
     SourceType,
+    WorkflowTask,
+    WorkflowTaskStatus,
 )
 from app.db.repositories import JobRepository, SourceRepository
+from app.services.source_files import validate_source_file
+
+SOURCE_JOB_TIMEOUT_SECONDS = 600
+ACTIVE_SOURCE_STATUSES = {
+    SourceStatus.PENDING,
+    SourceStatus.FETCHING,
+    SourceStatus.PARSING,
+    SourceStatus.EXTRACTING,
+}
 
 
 @dataclass(frozen=True, slots=True)
 class SourceImportResult:
     source: Source
     job: Job
+    should_start: bool = True
+
+
+async def expire_source_job(session: AsyncSession, job: Job) -> None:
+    cutoff = datetime.now(UTC) - timedelta(seconds=SOURCE_JOB_TIMEOUT_SECONDS + 30)
+    if (job.type != JobType.SOURCE_PROCESSING or job.updated_at >= cutoff
+            or job.status not in {ProcessStatus.PENDING, ProcessStatus.RUNNING}):
+        return
+    job = await session.scalar(
+        select(Job)
+        .where(Job.id == job.id)
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
+    if job.updated_at >= cutoff or job.status not in {ProcessStatus.PENDING, ProcessStatus.RUNNING}:
+        return
+    durable = await session.scalar(
+        select(WorkflowTask.id).where(
+            WorkflowTask.workspace_id == job.workspace_id,
+            WorkflowTask.kind == JobType.SOURCE_PROCESSING.value,
+            WorkflowTask.target_id == job.id,
+            WorkflowTask.is_deleted.is_(False),
+        )
+    )
+    if durable is not None:
+        return
+    job.status = ProcessStatus.FAILED
+    job.stage = "failed"
+    job.error_code = ErrorCode.SOURCE_TEMPORARILY_UNAVAILABLE.value
+    job.error_summary = "资料处理已超时或中断，请重新处理。"
+    job.finished_at = datetime.now(UTC)
+    source = await SourceRepository(session, job.workspace_id).get(job.target_id)
+    if source and source.status in ACTIVE_SOURCE_STATUSES:
+        source.status = SourceStatus.FAILED
+    await session.commit()
+    await session.refresh(job)
+    if source is not None:
+        await session.refresh(source)
 
 
 class SourceService:
@@ -64,6 +115,11 @@ class SourceService:
                 status=SourceStatus.PENDING,
             )
         else:
+            latest = (await self.latest_jobs([source.id], expire=False)).get(source.id)
+            if latest and source.status in ACTIVE_SOURCE_STATUSES:
+                return SourceImportResult(source, latest, should_start=False)
+            if source.content:
+                return await self._replace(source, purpose, customer_profile_id)
             await self.sources.update(
                 source,
                 customer_profile_id=customer_profile_id,
@@ -105,6 +161,34 @@ class SourceService:
         await self.session.refresh(job)
         return SourceImportResult(source, job)
 
+    async def import_file(
+        self, *, title: str | None, filename: str, mime_type: str, payload: bytes,
+        purpose: SourcePurpose, customer_profile_id: uuid.UUID | None,
+    ) -> SourceImportResult:
+        info = validate_source_file(payload, filename, mime_type)
+        if customer_profile_id is not None and not await self.session.scalar(
+            select(CustomerProfile.id).where(
+                CustomerProfile.id == customer_profile_id,
+                CustomerProfile.workspace_id == self.sources.workspace_id,
+                CustomerProfile.is_deleted.is_(False),
+            )
+        ):
+            raise AppError(ErrorCode.VALIDATION_FAILED, "关联的客户画像不存在", status_code=404)
+        source = await self.sources.create(
+            customer_profile_id=customer_profile_id,
+            imported_by_id=self.user_id,
+            type=SourceType.LOCAL_FILE,
+            purpose=purpose,
+            title=(title or "").strip() or info["filename"][:200],
+            tags=[],
+            status=SourceStatus.PENDING,
+            file_info=info,
+            upload_payload=payload,
+        )
+        job = await self._create_job(source.id)
+        await self.session.commit()
+        return SourceImportResult(source, job)
+
     async def list_sources(
         self,
         *,
@@ -128,6 +212,24 @@ class SourceService:
         )
         return items, total
 
+    async def latest_jobs(
+        self, source_ids: list[uuid.UUID], *, expire: bool = True
+    ) -> dict[uuid.UUID, Job]:
+        if not source_ids:
+            return {}
+        query = (
+            select(Job).where(
+                Job.workspace_id == self.sources.workspace_id, Job.target_id.in_(source_ids),
+                Job.type == JobType.SOURCE_PROCESSING, Job.is_deleted.is_(False),
+            ).distinct(Job.target_id)
+            .order_by(Job.target_id, Job.created_at.desc(), Job.id.desc())
+        )
+        jobs = {job.target_id: job for job in await self.session.scalars(query)}
+        if expire:
+            for job in jobs.values():
+                await expire_source_job(self.session, job)
+        return jobs
+
     async def get(self, source_id: uuid.UUID) -> Source:
         source = await self.sources.get(source_id)
         if source is None:
@@ -144,6 +246,12 @@ class SourceService:
     ) -> tuple[Source, Job | None]:
         source = await self.get(source_id)
         job = None
+        if purpose is not None and purpose != source.purpose:
+            await self.session.refresh(source, with_for_update=True)
+            if source.status in ACTIVE_SOURCE_STATUSES:
+                raise AppError(
+                    ErrorCode.VALIDATION_FAILED, "资料处理完成后才能更改用途", status_code=409
+                )
         if title is not None:
             source.title = title.strip()
         if tags is not None:
@@ -167,18 +275,26 @@ class SourceService:
             )
         await self.session.execute(
             text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
-            {"key": f"{self.sources.workspace_id}:refresh:{source.source_url}"},
+            {"key": f"{self.sources.workspace_id}:{source.source_url}"},
         )
+        await self.session.refresh(source)
+        if source.freshness_status == SourceFreshness.UPDATED:
+            raise AppError(ErrorCode.VALIDATION_FAILED, "请从当前版本刷新飞书资料", status_code=409)
+        if source.status in ACTIVE_SOURCE_STATUSES:
+            raise AppError(ErrorCode.VALIDATION_FAILED, "资料正在处理，请稍后刷新", status_code=409)
+        return await self._replace(source, source.purpose, source.customer_profile_id)
+
+    async def _replace(self, source, purpose, customer_profile_id) -> SourceImportResult:
         canonical_url = source.source_url
         source.source_url = f"{canonical_url}#archived-v{source.content_version}"
         source.freshness_status = SourceFreshness.UPDATED
         await self._suspend_assets(source.id)
         replacement = await self.sources.create(
             previous_version_id=source.id,
-            customer_profile_id=source.customer_profile_id,
+            customer_profile_id=customer_profile_id,
             imported_by_id=self.user_id,
             type=source.type,
-            purpose=source.purpose,
+            purpose=purpose,
             title=source.title,
             source_url=canonical_url,
             author=source.author,
@@ -195,6 +311,8 @@ class SourceService:
 
     async def retry(self, source_id: uuid.UUID) -> SourceImportResult:
         source = await self.get(source_id)
+        await self.latest_jobs([source_id])
+        await self.session.refresh(source, with_for_update=True)
         if source.status != SourceStatus.FAILED:
             raise AppError(
                 ErrorCode.VALIDATION_FAILED,
@@ -212,6 +330,7 @@ class SourceService:
         source = await self.get(source_id)
         await self._suspend_assets(source.id)
         source.freshness_status = SourceFreshness.DELETED
+        source.upload_payload = None
         await self.sources.soft_delete(source)
         await self.session.commit()
 
@@ -229,10 +348,23 @@ class SourceService:
                 asset.embedding_ready = False
 
     async def _create_job(self, source_id: uuid.UUID) -> Job:
-        return await self.jobs.create(
+        job = await self.jobs.create(
             type=JobType.SOURCE_PROCESSING,
             target_id=source_id,
             status=ProcessStatus.PENDING,
             stage="pending",
             retry_count=0,
         )
+        self.session.add(
+            WorkflowTask(
+                workspace_id=self.sources.workspace_id,
+                kind=JobType.SOURCE_PROCESSING.value,
+                target_id=job.id,
+                status=WorkflowTaskStatus.QUEUED,
+                stage="queued",
+                trace_id=uuid.uuid4().hex,
+                payload={"actor_id": str(self.user_id)},
+                available_at=datetime.now(UTC),
+            )
+        )
+        return job

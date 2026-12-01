@@ -6,11 +6,12 @@
   <meta name="color-scheme" content="light dark">
   <meta name="theme-color" content="#f3f1ea">
   <title>V2 招标工作台</title>
+  <link rel="icon" href="data:,">
   <link rel="stylesheet" href="/v2-workbench.css">
   <link rel="stylesheet" href="/theme.css?v=20260815">
   <script src="/theme.js?v=20260815"></script>
 </head>
-<body>
+<body class="tender-workbench">
   <div class="shell">
     <header class="top">
       <div class="brand">淘到宝引擎 · V2</div>
@@ -19,26 +20,58 @@
       <div class="status" id="status">连接中</div>
     </header>
     <main class="layout">
-      <aside class="column"><div class="section-head"><h2>文件大纲</h2><p>按 DocumentLocation 章节聚合</p></div><div class="list" id="outline"></div></aside>
+      <aside class="column"><div class="section-head"><h2>文件大纲</h2><p>按条款分类</p></div><div class="list" id="outline"></div></aside>
       <section class="column">
+        <div class="tender-list-head">
         <div class="section-head"><h1 id="title">招标响应矩阵</h1><p id="summary">加载要求、证据与风险</p></div>
         <div class="toolbar">
           <select id="tender"></select>
-          <select id="filter"><option value="all">全部要求</option><option value="mandatory">强制条款</option><option value="risk">风险缺口</option></select>
+          <div id="parse-coverage" class="risk" hidden><span id="parse-coverage-text"></span> <button id="ack-coverage">我已核对未读页</button></div><select id="filter"><option value="all">全部要求</option><option value="mandatory">强制条款</option><option value="risk">风险缺口</option></select>
+          <label class="select-visible"><input type="checkbox" id="select-all"> 全选当前列表</label>
           <button class="primary" id="generate" hidden>生成响应矩阵</button><button class="warn" id="batch">批量补充证据</button><button id="export">导出 CSV</button>
+        </div>
+        <output id="tender-feedback" role="status" aria-live="polite"></output>
         </div>
         <div class="list" id="items"></div>
       </section>
-      <aside class="column"><div class="section-head"><h2>响应审核</h2><p>AI 草稿保留，人工答案独立版本化</p></div><div class="detail" id="detail"></div></aside>
+      <aside class="column"><div class="section-head"><h2>响应审核</h2><p>AI 草稿保留，人工答案独立版本化</p><button id="close-review" type="button">返回条款列表</button></div><div class="detail" id="detail"></div></aside>
     </main>
   </div>
   <script type="module">
     import {apiFetch, esc, notice, locationText} from "/v2-workbench.js";
-    const state = {tenders: [], tender: null, matrix: null, items: [], selected: null, checked: new Set()};
+    const state = {tenders: [], tender: null, matrix: null, items: [], selected: null, checked: new Set(), category: "", loadVersion: 0, busy: false};
     const $ = id => document.getElementById(id);
     const tenderStatus = value => ({uploaded:"已上传",parsing:"解析中",ready:"已解析",failed:"解析失败"}[value] || value || "未知状态");
     const reviewStatus = value => ({pending:"待审核",approved:"已通过",needs_evidence:"待补证据",rejected:"已拒绝"}[value] || value || "待审核");
     const reviewClass = value => value === "approved" ? "green" : value === "rejected" ? "red" : value === "needs_evidence" ? "amber" : "";
+    const gapStates = new Set(["insufficient", "no_evidence", "conflicting", "missing_evidence", "partially_supported", "conflicted"]);
+    const hasGap = item => gapStates.has(item.verification?.state || item.evidence_status) || item.risk_flags?.some(flag => gapStates.has(flag));
+    const categoryOf = item => item.requirement.category || "未分类";
+    const approvalActions = new Set(["approve", "edit_and_approve"]);
+    const embedded = new URLSearchParams(location.search).has("embedded");
+    document.body.classList.toggle("embedded-workbench", embedded);
+    const feedback = (message, error = false) => {
+      $("tender-feedback").textContent = message;
+      $("tender-feedback").classList.toggle("feedback-error", error);
+      notice(message, error);
+    };
+
+    function visibleRows() {
+      const mode = $("filter").value;
+      return state.items.filter(item =>
+        (!state.category || categoryOf(item) === state.category) &&
+        (mode === "all" || mode === "mandatory" && item.requirement.mandatory || mode === "risk" && hasGap(item))
+      );
+    }
+
+    function syncChecks() {
+      const rows = visibleRows();
+      const count = rows.filter(row => state.checked.has(row.id)).length;
+      $("select-all").disabled = !rows.length || state.busy;
+      $("select-all").checked = count > 0 && count === rows.length;
+      $("select-all").indeterminate = count > 0 && count < rows.length;
+      $("batch").disabled = !state.matrix || state.busy;
+    }
 
     async function load() {
       try {
@@ -54,13 +87,30 @@
     async function loadTender(preferredItemId = null) {
       const tenderId = $("tender").value;
       if (!tenderId) return;
-      const tender = state.tenders.find(row => row.id === tenderId);
+      const version = ++state.loadVersion;
+      if (state.tender?.id !== tenderId) {
+        state.category = "";
+        state.tender = null;
+        state.matrix = null;
+        state.items = [];
+        state.selected = null;
+        state.checked.clear();
+        document.querySelector(".layout").classList.remove("detail-open");
+        $("filter").value = "all";
+        $("tender-feedback").textContent = "";
+        render();
+      }
+      const tender = await apiFetch(`/tenders/${tenderId}`);
+      if (version !== state.loadVersion) return;
       state.tender = tender || null;
       $("title").textContent = tender?.title || "招标响应矩阵";
       const matrices = await apiFetch(`/tenders/${tenderId}/response-matrices?page_size=100`);
+      if (version !== state.loadVersion) return;
       if (!matrices.items?.length) { state.matrix = null; state.items = []; state.selected = null; state.checked.clear(); render(); return; }
-      state.matrix = await apiFetch(`/response-matrices/${matrices.items[0].id}`);
-      const rows = await apiFetch(`/response-matrices/${state.matrix.id}/items`);
+      const matrix = await apiFetch(`/response-matrices/${matrices.items[0].id}`);
+      const rows = await apiFetch(`/response-matrices/${matrix.id}/items`);
+      if (version !== state.loadVersion) return;
+      state.matrix = matrix;
       state.items = rows.items || [];
       state.selected = state.items.some(item => item.id === preferredItemId)
         ? preferredItemId
@@ -69,20 +119,78 @@
       render();
     }
 
+    const verificationLabel = value => ({
+      supported:"有依据", insufficient:"相关但不足", conflicting:"证据冲突",
+      no_evidence:"无证据"
+    })[value] || "待重新核验";
+    function evidenceLabel(item, entry) {
+      const assetId = entry.asset_id || entry.id;
+      const ref = (item.evidence_refs || []).find(row => (row.asset_id || row.id) === assetId);
+      const snapshot = entry.source_snapshot || ref?.source_snapshot || {};
+      const title = snapshot.title || ref?.source_title || "来源标题未记录";
+      const name = entry.asset_name || ref?.data?.name;
+      const version = entry.source_version || snapshot.reviewed_version || snapshot.source_version;
+      const label = name && name !== title ? name + " · " + title : title;
+      return '<span class="evidence-label" title="' + esc([assetId, entry.source_id || ref?.source_id].filter(Boolean).join(" / ")) + '">' + esc(label) + (version ? " · 来源 v" + esc(version) : "") + '</span>';
+    }
+
+    function comparison(item) {
+      const checked = item.verification;
+      if (!checked) return '<div class="risk">旧记录需重新核验</div>';
+      const expected = checked.requirement;
+      const operators = {eq:"=",ge:"≥",gt:">",le:"≤",lt:"<"};
+      const format = metric => metric.value == null ? "未提供" : [operators[metric.operator], metric.value, metric.unit].filter(part => part != null).join(" ");
+      const environment = key => ({production:"生产",test:"测试",unknown:"未说明"})[key];
+      const outcome = key => ({
+        met:"符合",below_requirement:"指标未达标",missing_value:"缺少指标值",
+        scope_mismatch:"适用范围不符",imprecise:"仅有量级描述，不能证明达标",conflicting:"同范围证据冲突",unverifiable:"需进一步核验"
+      })[key] || "待核验";
+      if (checked.capability_checks?.length) {
+        const rows = checked.capability_checks.map(check => {
+          const quotes = checked.evidence.filter(entry => check.quote_hashes.includes(entry.quote_sha256));
+          return `<tr><td>${esc(check.requirement)}</td><td>${check.outcome === "met" ? "有原文依据" : "缺少直接依据"}</td><td>${quotes.length ? quotes.map(entry => `${esc(entry.quote)}<br><small>${evidenceLabel(item, entry)}</small>`).join("<br>") : "无对应原文"}</td></tr>`;
+        });
+        return `<h3>功能逐点核对</h3><table><thead><tr><th>功能要求</th><th>结果</th><th>原文摘录</th></tr></thead><tbody>${rows.join("")}</tbody></table>`;
+      }
+      if (checked.comparisons?.length) {
+        const rows = checked.comparisons.map(row => {
+          const quote = row.evidence;
+          return '<tr><td><strong>'+esc(row.metric)+'</strong><br>'+esc(format(row.requirement))+'</td>'
+            +'<td>'+esc(quote ? format(quote) : "未提供")+'</td>'
+            +'<td>'+esc(environment(row.requirement.environment))+' / '+esc(environment(quote?.environment))+'</td>'
+            +'<td>'+esc(outcome(row.outcome))+'</td><td>'+(quote ? esc(quote.quote)+'<br><small>'+evidenceLabel(item,quote)+'</small>' : "无对应原文")+'</td></tr>';
+        });
+        return '<h3>指标对照</h3><table><thead><tr><th>指标 / 要求</th><th>证据值</th><th>适用环境</th><th>差异</th><th>原文摘录</th></tr></thead><tbody>'+rows.join("")+'</tbody></table>';
+      }
+      const rows = checked.evidence.filter(entry => !/^(?:title|summary|description|aliases|tags|category|keywords|weight|draft)\s*:/i.test(entry.quote.trim())).map(entry => `<tr><td>${esc(format(expected))}</td><td>${esc(format(entry))}</td><td>${esc(environment(expected.environment))} / ${esc(environment(entry.environment))}</td><td>${esc(outcome(entry.outcome))}</td><td>${esc(entry.quote)}<br><small>${evidenceLabel(item, entry)}</small></td></tr>`);
+      return `<h3>指标对照</h3>${rows.length ? `<table><thead><tr><th>要求</th><th>证据值</th><th>要求 / 证据环境</th><th>差异</th><th>原文摘录</th></tr></thead><tbody>${rows.join("")}</tbody></table>` : '<div class="risk">没有可核验的原文</div>'}`;
+    }
+
     function render() {
       const sections = new Map();
       state.items.forEach(item => {
-        const key = item.requirement.source_location?.section_path?.[0] || item.requirement.category || "未分类";
+        const key = categoryOf(item);
         sections.set(key, (sections.get(key) || 0) + 1);
       });
-      $("outline").innerHTML = [...sections].map(([name, count]) => `<div class="row"><strong>${esc(name)}</strong><div class="meta">${count} 条要求</div></div>`).join("") || '<div class="empty">暂无文档结构</div>';
-      const mode = $("filter").value;
-      const rows = state.items.filter(item => mode === "all" || mode === "mandatory" && item.requirement.mandatory || mode === "risk" && item.risk_flags?.length);
-      $("generate").hidden = Boolean(state.matrix) || state.tender?.status !== "ready";
-      $("batch").disabled = !state.matrix;
+      $("outline").innerHTML = [["", state.items.length], ...sections].map(([name, count]) =>
+        '<button type="button" class="row category" data-category="' + esc(name) + '" aria-pressed="' + (name === state.category) + '"><strong>' + esc(name || "全部") + '</strong><span class="meta">' + count + ' 条要求</span></button>').join("");
+      const rows = visibleRows();
+      if (!rows.some(item => item.id === state.selected)) {
+        state.selected = rows[0]?.id || null;
+      }
+      const coverage = state.tender?.parse_coverage;
+      const blocked = coverage && coverage.coverage_status !== "complete" && !coverage.acknowledged;
+      $("generate").hidden = Boolean(state.matrix) || state.tender?.status !== "ready" || Boolean(blocked);
+      const coverageEl = $("parse-coverage");
+      coverageEl.hidden = !coverage || coverage.coverage_status === "complete";
+      $("parse-coverage-text").textContent = coverage?.unreadable_pages.length
+        ? `第 ${coverage.unreadable_pages.join("、")} 页未提取到文本。${coverage.acknowledged ? "已确认人工核对。" : "请对照原件人工核对。"}`
+        : "此解析版本没有页覆盖信息，请重新解析。";
+      $("ack-coverage").hidden = coverage?.coverage_status !== "partial" || !blocked;
       $("export").disabled = !state.matrix;
-      $("summary").textContent = state.matrix ? `${state.items.length} 条要求 · ${state.items.filter(item => item.requirement.mandatory).length} 条强制 · ${state.items.filter(item => item.risk_flags?.includes("missing_evidence")).length} 个证据缺口` : `${state.tender?.source_filename || "粘贴正文"} · ${tenderStatus(state.tender?.status)}${state.tender?.status === "ready" ? " · 可生成响应矩阵" : ""}`;
-      $("items").innerHTML = rows.map(item => `<div class="row requirement ${item.requirement.mandatory ? "mandatory" : ""} ${item.id === state.selected ? "selected" : ""}" data-item="${item.id}"><label><input type="checkbox" data-select="${item.id}" ${state.checked.has(item.id) ? "checked" : ""}> <strong>${item.requirement.mandatory ? "★ " : ""}${esc(item.requirement.requirement_text)}</strong></label><div class="meta"><span class="badge">${esc(item.requirement.category)}</span><span class="badge ${item.evidence_status === "supported" ? "green" : item.risk_flags?.length ? "red" : "amber"}">${esc(item.evidence_status)}</span><span class="badge ${reviewClass(item.review_status)}">${esc(reviewStatus(item.review_status))}</span><span>${esc(locationText(item.requirement.source_location))}</span></div></div>`).join("") || '<div class="empty">当前筛选没有要求</div>';
+      $("summary").textContent = state.matrix ? `${state.items.length} 条要求 · ${state.items.filter(item => item.requirement.mandatory).length} 条强制 · ${state.items.filter(hasGap).length} 个证据缺口` : `${state.tender?.source_filename || "粘贴正文"} · ${tenderStatus(state.tender?.status)}${state.tender?.status === "ready" ? " · 可生成响应矩阵" : ""}`;
+      $("items").innerHTML = rows.map(item => `<div class="row requirement ${item.requirement.mandatory ? "mandatory" : ""} ${item.id === state.selected ? "selected" : ""}" data-item="${item.id}" data-gap="${Boolean(hasGap(item))}" data-item-category="${esc(categoryOf(item))}"><label><input type="checkbox" data-select="${item.id}" ${state.checked.has(item.id) ? "checked" : ""}> <strong>${item.requirement.mandatory ? "★ " : ""}${esc(item.requirement.requirement_text)}</strong></label><div class="meta"><span class="badge">${esc(item.requirement.category)}</span><span class="badge ${item.verification?.state === "supported" ? "green" : item.risk_flags?.length ? "red" : "amber"}">${esc(verificationLabel(item.verification?.state))}</span><span class="badge ${reviewClass(item.review_status)}">${esc(reviewStatus(item.review_status))}</span><span>${esc(locationText(item.requirement.source_location))}</span></div></div>`).join("") || '<div class="empty">当前筛选没有要求</div>';
+      syncChecks();
       renderDetail();
     }
 
@@ -91,37 +199,89 @@
       if (!item) { $("detail").innerHTML = '<div class="empty">选择要求开始审核</div>'; return; }
       const req = item.requirement;
       const links = [...(item.internal_exp_links || []), ...(item.internal_cap_links || [])];
-      $("detail").innerHTML = `<h3>条款原文</h3><div class="fact">${esc(req.requirement_text)}</div><div class="meta">${esc(locationText(req.source_location))}</div><h3>AI 草稿</h3><div class="answer">${esc(item.ai_draft)}</div><h3>内部证据</h3><div class="links">${links.length ? links.map(link => `<span class="badge green">${esc(link.asset_id || link.id)}</span>`).join("") : '<span class="badge red">无内部证据</span>'}</div><h3>外部上下文</h3><div class="links">${(item.external_ctx_links || []).map(link => `<span class="badge">${esc(link.snapshot_id || link.id)}</span>`).join("") || '<span class="badge">无</span>'}</div>${item.risk_flags?.length ? `<h3>风险缺口</h3><div class="risk">${esc(item.risk_flags.join(" · "))}</div>` : ""}<h3>人工答案</h3><textarea class="editor" id="answer">${esc(item.current_answer || item.ai_draft)}</textarea><div class="actions"><button class="primary" data-review="approve" ${item.review_status === "approved" ? "disabled" : ""}>通过</button><button data-review="edit_and_approve">修改后通过</button><button class="warn" data-review="needs_evidence">需补证据</button><button class="danger" data-review="reject">拒绝</button></div><div class="meta">当前版本 v${item.version} · ${esc(reviewStatus(item.review_status))}</div>`;
+      const approved = item.review_status === "approved";
+      const approvalHint = item.verification?.state === "supported" ? "" : "当前证据不足以支持条款，不能通过。请补充有效证据后重新核验。";
+      $("detail").innerHTML = `<h3>条款原文</h3><div class="fact">${esc(req.requirement_text)}</div><div class="meta">${esc(locationText(req.source_location))}</div>${comparison(item)}<h3>AI 草稿</h3><div class="answer">${esc(item.ai_draft)}</div><h3>内部证据</h3><div class="links internal-evidence">${links.length ? links.map(link => `<span class="badge green">${evidenceLabel(item, link)}</span>`).join("") : '<span class="badge red">无内部证据</span>'}</div><h3>外部上下文</h3><div class="links">${(item.external_ctx_links || []).map(link => `<span class="badge">${esc(link.snapshot_id || link.id)}</span>`).join("") || '<span class="badge">无</span>'}</div>${item.risk_flags?.length ? `<h3>风险缺口</h3><div class="risk">${esc(item.risk_flags.join(" · "))}</div>` : ""}<h3>人工答案</h3><textarea class="editor" id="answer">${esc(item.current_answer || item.ai_draft)}</textarea><p id="review-feedback" class="review-feedback" role="alert"></p>${approvalHint ? `<p class="meta">${esc(approvalHint)}</p>` : ""}<div class="actions"><button class="primary" data-review="approve" ${approved ? "disabled" : ""}>通过</button><button data-review="edit_and_approve">修改后通过</button><button class="warn" data-review="needs_evidence">需补证据</button><button class="danger" data-review="reject">拒绝</button></div><div class="meta">当前版本 v${item.version} · ${esc(reviewStatus(item.review_status))}</div>`;
     }
 
     document.addEventListener("click", async event => {
-      const checkbox = event.target.closest("[data-select]");
-      if (checkbox) { event.stopPropagation(); checkbox.checked ? state.checked.add(checkbox.dataset.select) : state.checked.delete(checkbox.dataset.select); return; }
+      const category = event.target.closest("[data-category]");
+      if (category) {
+        const value = category.dataset.category;
+        state.category = value === state.category ? "" : value;
+        $("filter").value = "all";
+        state.checked.clear();
+        render();
+        $("outline").querySelector('[aria-pressed="true"]')?.focus();
+        return;
+      }
+      if (event.target.closest("[data-select]")) return;
       const row = event.target.closest("[data-item]");
-      if (row) { state.selected = row.dataset.item; render(); }
+      if (row) {
+        state.selected = row.dataset.item;
+        document.querySelector(".layout").classList.add("detail-open");
+        render();
+        $("detail").parentElement.scrollTop = 0;
+      }
       const button = event.target.closest("[data-review]");
       if (button) {
+        if (state.busy) return;
         const item = state.items.find(row => row.id === state.selected);
+        const action = button.dataset.review;
+        if (approvalActions.has(action) && item.verification?.state !== "supported") {
+          $("review-feedback").textContent = "当前证据不足，不能通过。请补充有效证据后重新核验。";
+          feedback($("review-feedback").textContent, true);
+          return;
+        }
+        const answer = $("answer").value;
+        if (action === "edit_and_approve" && !answer.trim()) {
+          $("review-feedback").textContent = "请填写人工答案后再提交。";
+          return;
+        }
+        changeBusy(true);
         try {
-          button.disabled = true;
-          await apiFetch(`/response-matrices/${state.matrix.id}/items/${item.id}/review`, {method: "POST", body: {action: button.dataset.review, note: "V2 工作台人工审核", expected_version: item.version, current_answer: $("answer").value}});
-          const currentIndex = state.items.findIndex(row => row.id === item.id);
-          const next = [...state.items.slice(currentIndex + 1), ...state.items.slice(0, currentIndex)]
-            .find(row => row.review_status === "pending");
-          notice(next ? "审核结果已保存，已流转到下一条待审核要求" : "审核结果已保存，当前没有其他待审核要求");
-          await loadTender(next?.id || item.id);
-        } catch (error) { button.disabled = false; notice(error.message, true); }
+          const updated = await apiFetch(`/response-matrices/${state.matrix.id}/items/${item.id}/review`, {method: "POST", body: {action, note: "V2 工作台人工审核", expected_version: item.version, ...(action === "edit_and_approve" ? {current_answer: answer} : {})}});
+          await loadTender(item.id);
+          feedback("审核已保存 · " + reviewStatus(updated.review_status));
+        } catch (error) {
+          $("review-feedback").textContent = error.message;
+          feedback(error.message, true);
+        } finally { changeBusy(false); }
       }
+    });
+
+    function changeBusy(value) {
+      state.busy = value;
+      $("tender").disabled = value;
+      syncChecks();
+    }
+
+    $("close-review").addEventListener("click", () => {
+      document.querySelector(".layout").classList.remove("detail-open");
+    });
+    $("items").addEventListener("change", ({target}) => {
+      if (!target.matches("[data-select]")) return;
+      const id = target.dataset.select;
+      if (target.checked) state.checked.add(id); else state.checked.delete(id);
+      syncChecks();
+    });
+    $("select-all").addEventListener("change", ({target}) => {
+      state.checked = new Set(target.checked ? visibleRows().map(row => row.id) : []);
+      $("items").querySelectorAll("[data-select]").forEach(input => { input.checked = target.checked; });
+      syncChecks();
     });
 
     $("batch").addEventListener("click", async () => {
       const items = state.items.filter(item => state.checked.has(item.id));
-      if (!items.length) { notice("请先勾选响应项", true); return; }
+      if (!items.length) { feedback("请先勾选响应项，再批量补充证据。", true); return; }
       const expected_versions = Object.fromEntries(items.map(item => [item.id, item.version]));
+      changeBusy(true);
       try {
         await apiFetch(`/response-matrices/${state.matrix.id}/batch-review`, {method: "POST", body: {item_ids: items.map(item => item.id), action: "needs_evidence", expected_versions, note: "V2 工作台批量补充证据"}});
-        notice(`已标记 ${items.length} 项需补充证据`); await loadTender();
-      } catch (error) { notice(error.message, true); }
+        await loadTender(state.selected);
+        feedback(`已标记 ${items.length} 项需补充证据`);
+      } catch (error) { feedback(error.message, true); }
+      finally { changeBusy(false); }
     });
 
     $("generate").addEventListener("click", async () => {
@@ -141,11 +301,23 @@
         const response = await fetch(`/api/v1/response-matrices/${state.matrix.id}/export`, {credentials: "same-origin"});
         if (!response.ok) throw new Error(`导出失败 (${response.status})`);
         const url = URL.createObjectURL(await response.blob());
-        const link = document.createElement("a"); link.href = url; link.download = `response-matrix-${state.matrix.id}.csv`; link.click(); URL.revokeObjectURL(url);
+        const link = document.createElement("a"); link.href = url; link.download = `response-matrix-${state.matrix.id}.csv`;
+        document.body.append(link);
+        link.click();
+        link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        feedback("已下载响应矩阵 CSV");
+      } catch (error) { feedback(error.message, true); }
+    });
+    $("ack-coverage").addEventListener("click", async () => {
+      const tender = state.tender;
+      try {
+        await apiFetch(`/tenders/${tender.id}/parse-coverage/${tender.parse_coverage.parse_version_id}/acknowledge`, {method:"POST", body:{}});
+        await loadTender();
       } catch (error) { notice(error.message, true); }
     });
-    $("tender").addEventListener("change", loadTender);
-    $("filter").addEventListener("change", render);
+    $("tender").addEventListener("change", () => loadTender().catch(error => feedback(error.message, true)));
+    $("filter").addEventListener("change", () => { state.checked.clear(); render(); });
     load();
   </script>
 </body>

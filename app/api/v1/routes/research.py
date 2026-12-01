@@ -30,7 +30,9 @@ router = APIRouter(route_class=IdempotencyRoute)
 
 
 def serialize_task(task) -> dict:
-    return ResearchTaskRead.model_validate(task).model_dump(mode="json")
+    data = ResearchTaskRead.model_validate(task).model_dump(mode="json")
+    data["html_readiness"] = PresentationService.research_html_readiness(task)
+    return data
 
 
 @router.get("/{task_id}/interactive-presentations/latest")
@@ -144,6 +146,7 @@ async def get_research_task(
 ) -> dict[str, object]:
     task, steps = await ResearchTaskService(session, workspace_id, current_user.id).detail(task_id)
     data = ResearchTaskDetail.model_validate(task).model_dump(mode="json")
+    data["html_readiness"] = PresentationService.research_html_readiness(task)
     data["steps"] = [
         ResearchStepRead.model_validate(item).model_dump(mode="json") for item in steps
     ]

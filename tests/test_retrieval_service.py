@@ -62,11 +62,12 @@ async def test_retrieval_enforces_verified_active_workspace_and_top_k() -> None:
     assert len(snapshot["experiences"]) == 1
     assert len(snapshot["capabilities"]) == 1
     assert snapshot["experiences"][0]["source_version"] == 1
-    assert snapshot["experiences"][0]["permission_status"] == "granted"
+    assert "permission_status" not in snapshot["experiences"][0]
     source_snapshot = snapshot["experiences"][0]["source_snapshot"]
     assert source_snapshot["source_version"] == "1"
     assert source_snapshot["reviewed_version"] == "1"
-    assert source_snapshot["permission_valid"] is True
+    assert source_snapshot["import_scope"] == "workspace_shared"
+    assert "permission_valid" not in source_snapshot
     assert source_snapshot["available"] is True
     assert source_snapshot["title"] == "旁路试点来源"
     assert source_snapshot["author"] == "测试作者"

@@ -208,7 +208,9 @@ async def _render_presentation(session, workspace_id, target_id, task, provider)
         )
         + 1
     )
-    report = result.get("render_report") or {}
+    report = dict(result.get("render_report") or {})
+    if input_data.get("research_html_kind") is not None:
+        report["research_html_kind"] = input_data["research_html_kind"]
     session.add(
         HtmlArtifact(
             workspace_id=workspace_id,

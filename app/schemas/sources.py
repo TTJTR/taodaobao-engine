@@ -62,6 +62,7 @@ class SourceRead(BaseModel):
     created_at: datetime
     updated_at: datetime
     is_deleted: bool
+    file_info: dict | None = None
 
 
 class JobRead(BaseModel):

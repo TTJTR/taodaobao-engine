@@ -45,6 +45,10 @@ from app.schemas.presentations import (
     UpdatePresentationBlockRequest,
     UpdateStyleProfileRequest,
 )
+from app.services.evidence_source_eligibility import (
+    current_evidence_source_conditions,
+    evidence_source_is_current,
+)
 
 
 class PresentationService:
@@ -207,23 +211,19 @@ class PresentationService:
     async def create_research_interactive_presentation(
         self, task_id: uuid.UUID, payload: CreateInteractivePresentationRequest
     ) -> PresentationRun:
-        """Create an interactive HTML artifact from a completed Deep Research report."""
+        """Queue an interactive HTML artifact from the current research snapshot."""
 
         task = await self._get(ResearchTask, task_id, "Deep Research 任务不存在")
-        if task.status != ResearchTaskStatus.COMPLETED or not task.report:
+        readiness = self.research_html_readiness(task)
+        if not readiness["can_generate"]:
             raise AppError(
                 ErrorCode.PRESENTATION_UPSTREAM_NOT_RELEASED,
-                "Deep Research 尚未完成，不能生成正式互动展示",
+                readiness["reason"],
                 status_code=409,
                 details={"research_status": task.status.value, "progress": task.progress},
             )
         claims = self._research_claims(task)
-        if not claims:
-            raise AppError(
-                ErrorCode.PRESENTATION_UPSTREAM_NOT_RELEASED,
-                "Deep Research 报告没有可展示的已审计结论",
-                status_code=409,
-            )
+        html_kind = readiness["kind"]
         profile = (
             await self.get_style(payload.style_profile_id)
             if payload.style_profile_id is not None
@@ -262,7 +262,8 @@ class PresentationService:
                 schema_version="research-presentation-input-v1",
                 snapshot_data={
                     "schema_version": "research-presentation-input-v1",
-                    "title": task.title,
+                    "title": f"阶段性草稿 · {task.title}" if html_kind == "draft" else task.title,
+                    "research_html_kind": html_kind,
                     "research_task_id": str(task.id),
                     "research_fingerprint": fingerprint,
                     "research_question": task.question,
@@ -459,6 +460,24 @@ class PresentationService:
         return hashlib.sha256(
             json.dumps(payload, ensure_ascii=False, sort_keys=True, default=str).encode("utf-8")
         ).hexdigest()
+
+    @classmethod
+    def research_html_readiness(cls, task: ResearchTask) -> dict:
+        if task.status == ResearchTaskStatus.FAILED:
+            return {"can_generate": False, "reason": "研究失败，请先返回研究重试。", "kind": None}
+        if task.status == ResearchTaskStatus.CANCELLED:
+            return {"can_generate": False, "reason": "此研究已取消。", "kind": None}
+        if not cls._research_claims(task):
+            return {
+                "can_generate": False, "reason": "有可展示的研究发现后即可生成 HTML。",
+                "kind": None,
+            }
+        if task.status == ResearchTaskStatus.COMPLETED and task.report:
+            return {"can_generate": True, "reason": None, "kind": "formal"}
+        return {
+            "can_generate": True, "reason": "研究尚未完成，将按当前发现生成阶段性草稿。",
+            "kind": "draft",
+        }
 
     @staticmethod
     def _research_claims(task: ResearchTask) -> list[dict]:
@@ -747,10 +766,12 @@ class PresentationService:
         evidence = list(
             (
                 await self.session.scalars(
-                    select(EvidenceRecord).where(
+                    select(EvidenceRecord)
+                    .join(Source, Source.id == EvidenceRecord.source_id)
+                    .where(
                         EvidenceRecord.workspace_id == self.workspace_id,
                         EvidenceRecord.id.in_(evidence_ids),
-                        EvidenceRecord.permission_status == "granted",
+                        *current_evidence_source_conditions(),
                         EvidenceRecord.is_deleted.is_(False),
                     )
                 )
@@ -931,14 +952,10 @@ class PresentationService:
             ):
                 raise AppError(
                     ErrorCode.EVIDENCE_PERMISSION_REVOKED,
-                    "演示稿证据来源权限已失效",
+                    "演示稿证据来源不可复用",
                     status_code=409,
                 )
-            if (
-                source.freshness_status != SourceFreshness.CURRENT
-                or source.content_version != item.source_version
-                or item.reviewed_source_version != source.content_version
-            ):
+            if not evidence_source_is_current(item, source):
                 raise AppError(
                     ErrorCode.EVIDENCE_VERSION_STALE,
                     "演示稿证据来源版本已变化",
@@ -991,13 +1008,22 @@ class PresentationService:
         )
 
     async def _get(self, model, entity_id: uuid.UUID, message: str):
-        item = await self.session.scalar(
-            select(model).where(
-                model.id == entity_id,
-                model.workspace_id == self.workspace_id,
-                model.is_deleted.is_(False),
-            )
-        )
+        filters = [
+            model.id == entity_id,
+            model.workspace_id == self.workspace_id,
+            model.is_deleted.is_(False),
+        ]
+        if model is ResearchTask:
+            filters.append(model.created_by_id == self.user_id)
+        elif model is PresentationRun:
+            own_research = select(ResearchTask.id).where(
+                ResearchTask.id == model.research_task_id,
+                ResearchTask.workspace_id == self.workspace_id,
+                ResearchTask.created_by_id == self.user_id,
+                ResearchTask.is_deleted.is_(False),
+            ).exists()
+            filters.append(model.research_task_id.is_(None) | own_research)
+        item = await self.session.scalar(select(model).where(*filters))
         if item is None:
             raise AppError(ErrorCode.VALIDATION_FAILED, message, status_code=404)
         return item

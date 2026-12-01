@@ -160,3 +160,18 @@ def test_adapter_converts_molly_trusted_solution_to_backend_gate_payload() -> No
     assert payload["evidence"][0]["evidence_key"] == "ev-1"
     assert payload["claim_evidence_links"][0]["claim_id"] == "clm-1"
     assert payload["recommended_action"] == "release"
+
+    claim["verification_status"] = "insufficient"
+    claim["verification_reason"] = "原文缺少必要指标"
+    candidate["sources"] = []
+    candidate["verification_summary"].update(entailed=0, insufficient=1)
+    candidate["recommended_action"] = "downgrade"
+    candidate["quality_attempts"][0]["verification_summary"].update(entailed=0, insufficient=1)
+    candidate["quality_attempts"][0]["recommended_action"] = "downgrade"
+
+    payload = normalize_solution_v2_result(candidate)
+
+    assert payload["solution"]["historical_evidence"] == []
+    assert payload["solution"]["sources"] == []
+    assert payload["claims"][0]["verification_status"] == "insufficient"
+    assert payload["claim_evidence_links"][0]["evidence_key"] == "ev-1"

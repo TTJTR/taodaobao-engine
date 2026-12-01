@@ -84,11 +84,31 @@ python -m alembic upgrade head
 uvicorn main:app --reload
 ```
 
-Worker 需另开终端运行：
+上面的开发方式只把 PostgreSQL 放在 Docker 中。若机器没有 Docker，可使用本机独立的 PostgreSQL 实例。先确认该实例可用 pgvector，并创建空数据库，再把 `APP_DATABASE_URL` 指向它，执行同一条 Alembic 命令。不要复用团队库或正在运行的演示库。
+
+首次在回环 HTTP 地址使用本地登录时，可参考 `.env.example`，至少设置 `APP_AUTH_MODE=local`、`APP_LOCAL_ADMIN_USERNAME`、`APP_LOCAL_ADMIN_PASSWORD`。需要在本机 HTTP 客户端携带登录 Cookie 时设置 `APP_COOKIE_SECURE=false`；这个设置只适用于回环开发地址。隔离运行时也要用单独的上传、招标、导出和集成状态目录。
+
+手动启动 Worker 时，在另一个终端激活虚拟环境，并使用与 API 相同的数据库与存储路径。PowerShell 当前终端的环境变量不会自动进入另开的终端，可以在两个终端分别设置，或让二者读取开发副本的同一份本地 `.env`：
 
 ```powershell
 python -m app.cli.worker
 ```
+
+Windows 下，在项目根目录的 CMD 中可以用一条命令启动 Web 与常驻 Worker。先确认隔离 PostgreSQL 已运行且数据库已经迁移：
+
+```cmd
+scripts\start_local_dev.cmd
+```
+
+打开 [本地工作台](http://127.0.0.1:18757/index.html)。脚本优先加载当前开发副本的 `.local/knowledge-current.txt` 指向的验收配置，也可用 `-EnvFile` 显式指定本地 PowerShell 配置。Web 与 Worker 在同一次启动中继承相同的数据库和存储路径。Worker 日志位于 `.local/dev-launch/`。可以用 `-Port 18758` 指定空闲 Web 端口。如果 Web 已用相同配置运行，在另一个 CMD 窗口执行 `scripts\start_local_dev.cmd -WorkerOnly` 即可补上 Worker，保持窗口开启。
+
+顶部「服务 1/3」统计 AI、飞书和互动 HTML 演示的配置或可用状态。招标任务在队列内等待认领超过 10 秒时，上传进度条会提示检查 Worker 及数据库。已上传的任务可以在 Worker 恢复后继续处理。
+
+首次升级到资料分块恢复版本时，先关闭当前本地 Web 和 Worker，再用 `scripts\start_local_dev.cmd -Migrate`。脚本先迁移所选隔离库，随后用同一份配置启动两进程。
+
+在「资料中心 → 新建导入 → 上传本地文件」选择 PDF、DOCX、UTF-8 Markdown 或 TXT。单文件上限 10 MiB，PDF 上限 300 页，提取正文上限 200,000 字符。PDF 中的无文本页和图片页会在详情及经验、能力的审核抽屉提示。图片页提示也可能来自普通插图或标志，需要对照原件。
+
+飞书链接、粘贴文本和本地文件都由数据库队列交给常驻 Worker。排队超过 10 秒时可以在资料中心查看启动提示。Worker 中断后，另一个 Worker 会在租约到期后继续处理已完成块之外的正文。默认资料租约为 45 秒，可用 `APP_SOURCE_WORKER_LEASE_SECONDS` 配置。失败任务可以在详情中选择「重新处理」。如果中断发生在提供者已接收、但本地还未持久化该块的窗口，那一块可能需要再次请求。
 
 ## 契约与安全
 

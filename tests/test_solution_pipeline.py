@@ -65,7 +65,13 @@ async def test_solution_pipeline_rejects_legacy_solution_without_claim_ledger(
     )
     monkeypatch.setattr(module.asyncio, "sleep", AsyncMock())
 
-    await module.run_solution_pipeline(run.id, workspace_id, MockAIEngine())
+    engine = MockAIEngine()
+    generate = AsyncMock(wraps=engine.generate_solution)
+    monkeypatch.setattr(engine, "generate_solution", generate)
+    await module.run_solution_pipeline(run.id, workspace_id, engine)
+
+    assert generate.await_count == 2
+    assert "output_repair" in generate.await_args.args[0]["external_context"]
 
     assert run.status == ProcessStatus.FAILED
     assert run.error_code == "AI_OUTPUT_INVALID"

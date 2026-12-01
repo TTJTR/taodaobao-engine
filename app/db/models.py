@@ -12,6 +12,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     String,
     Text,
     UniqueConstraint,
@@ -28,6 +29,7 @@ from app.core.token_crypto import EncryptedTokenText
 class SourceType(StrEnum):
     FEISHU_DOC = "feishu_doc"
     PASTED_TEXT = "pasted_text"
+    LOCAL_FILE = "local_file"
 
 
 class SourcePurpose(StrEnum):
@@ -449,6 +451,8 @@ class Source(EntityMixin, WorkspaceMixin, Base):
         Integer, nullable=False, default=1, server_default=text("1")
     )
     permission_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    file_info: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    upload_payload: Mapped[bytes | None] = mapped_column(LargeBinary, deferred=True)
 
     customer_profile: Mapped[CustomerProfile | None] = relationship(back_populates="sources")
     imported_by: Mapped[User] = relationship(
@@ -456,6 +460,19 @@ class Source(EntityMixin, WorkspaceMixin, Base):
     )
     experience: Mapped["Experience | None"] = relationship(back_populates="source", uselist=False)
     capabilities: Mapped[list["Capability"]] = relationship(back_populates="source")
+
+
+class SourceChunkCheckpoint(Base):
+    __tablename__ = "source_chunk_checkpoints"
+
+    source_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True), ForeignKey("sources.id", ondelete="CASCADE"), primary_key=True
+    )
+    source_version: Mapped[int] = mapped_column(Integer, primary_key=True)
+    chunk_index: Mapped[int] = mapped_column(Integer, primary_key=True)
+    chunk_sha256: Mapped[str] = mapped_column(String(64), primary_key=True)
+    job_kind: Mapped[str] = mapped_column(String(32), primary_key=True)
+    result: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False)
 
 
 class Experience(EntityMixin, WorkspaceMixin, Base):
@@ -658,6 +675,7 @@ class ClaimRecord(EntityMixin, WorkspaceMixin, Base):
     solution_run_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("solution_runs.id", ondelete="CASCADE"), nullable=False
     )
+    matrix_origin: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     claim_key: Mapped[str] = mapped_column(String(160), nullable=False)
     section: Mapped[str] = mapped_column(String(64), nullable=False)
     claim_text: Mapped[str] = mapped_column("text", Text, nullable=False)
@@ -1755,6 +1773,7 @@ class ResponseMatrixItem(EntityMixin, WorkspaceMixin, Base):
     evidence_status: Mapped[ResponseEvidenceStatus] = mapped_column(
         enum_column(ResponseEvidenceStatus, "response_evidence_status"), nullable=False
     )
+    verification: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
     evidence_refs: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, nullable=False, default=list)
     risks: Mapped[list[str]] = mapped_column(JSONB, nullable=False, default=list)
     internal_exp_links: Mapped[list[dict[str, Any]]] = mapped_column(

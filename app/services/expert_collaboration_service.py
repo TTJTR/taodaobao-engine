@@ -35,6 +35,7 @@ from app.integrations.protocols import FeishuAdapter
 from app.schemas.v1 import ResearchContextRead
 from app.services.ai_payload_adapter import build_solution_context
 from app.services.ai_run_service import persist_last_ai_run
+from app.services.feishu_credentials import feishu_user_token
 from app.services.research_service import ResearchTaskService
 
 ACTIVE_COLLABORATION_STATUSES = {
@@ -225,7 +226,7 @@ class ExpertCollaborationService:
         try:
             if not item.feishu_document_id:
                 document = await self.feishu.create_document(
-                    item.group_name, bundle["document"], creator.feishu_access_token
+                    item.group_name, bundle["document"], feishu_user_token(creator, self.feishu)
                 )
                 item.feishu_document_id = document.document_id
                 item.feishu_document_url = document.url
@@ -238,7 +239,7 @@ class ExpertCollaborationService:
                 group = await self.feishu.create_group(
                     item.group_name,
                     [expert.feishu_user_id for expert in experts],
-                    creator.feishu_access_token,
+                    feishu_user_token(creator, self.feishu),
                     f"{item.id}:group",
                 )
                 item.feishu_group_id = group.chat_id
@@ -248,7 +249,7 @@ class ExpertCollaborationService:
                 execution["card_message_id"] = await self.feishu.send_group_message(
                     item.feishu_group_id,
                     bundle["card"],
-                    creator.feishu_access_token,
+                    feishu_user_token(creator, self.feishu),
                     f"{item.id}:card",
                 )
                 item.content_bundle = bundle
@@ -257,7 +258,7 @@ class ExpertCollaborationService:
                 execution["opening_message_id"] = await self.feishu.send_group_message(
                     item.feishu_group_id,
                     {"text": bundle["group_opening"]["text"]},
-                    creator.feishu_access_token,
+                    feishu_user_token(creator, self.feishu),
                     f"{item.id}:opening",
                 )
                 item.content_bundle = bundle

@@ -127,6 +127,43 @@ paths:
         default:
           $ref: '#/components/responses/ErrorResponse'
 
+  /sources/upload:
+    post:
+      tags: [Sources]
+      operationId: uploadSourceFile
+      summary: 上传本地资料文件并进入持久处理队列
+      parameters:
+        - $ref: '#/components/parameters/IdempotencyKey'
+        - name: X-File-Name
+          in: header
+          required: true
+          description: UTF-8 文件名的百分号编码
+          schema: { type: string, maxLength: 1500 }
+        - name: purpose
+          in: query
+          required: true
+          schema: { $ref: '#/components/schemas/SourcePurpose' }
+        - name: title
+          in: query
+          schema: { type: string, maxLength: 200 }
+        - name: customer_profile_id
+          in: query
+          schema: { $ref: '#/components/schemas/BusinessId' }
+      requestBody:
+        required: true
+        description: 原始文件字节，最大 10 MiB。扩展名和内容类型必须匹配。
+        content:
+          application/pdf: { schema: { type: string, format: binary } }
+          application/vnd.openxmlformats-officedocument.wordprocessingml.document: { schema: { type: string, format: binary } }
+          text/markdown: { schema: { type: string, format: binary } }
+          text/plain: { schema: { type: string, format: binary } }
+          application/octet-stream: { schema: { type: string, format: binary } }
+      responses:
+        '202':
+          $ref: '#/components/responses/JobAccepted'
+        default:
+          $ref: '#/components/responses/ErrorResponse'
+
   /sources:
     get:
       tags: [Sources]
@@ -1061,7 +1098,7 @@ components:
           anyOf:
             - $ref: '#/components/schemas/BusinessId'
             - type: 'null'
-        type: { type: string, enum: [feishu_doc, pasted_text] }
+        type: { type: string, enum: [feishu_doc, pasted_text, local_file] }
         purpose: { $ref: '#/components/schemas/SourcePurpose' }
         title: { type: string }
         content: { type: [string, 'null'] }
@@ -1075,6 +1112,18 @@ components:
         created_at: { $ref: '#/components/schemas/Timestamp' }
         updated_at: { $ref: '#/components/schemas/Timestamp' }
         is_deleted: { type: boolean }
+        file_info:
+          type: [object, 'null']
+          properties:
+            filename: { type: string }
+            mime_type: { type: string }
+            byte_size: { type: integer }
+            file_sha256: { type: string }
+            text_sha256: { type: string }
+            page_count: { type: integer }
+            image_pages: { type: array, items: { type: integer } }
+            unreadable_pages: { type: array, items: { type: integer } }
+            warnings: { type: array, items: { type: string } }
     SourceResponse:
       type: object
       required: [request_id, data]
@@ -1117,6 +1166,7 @@ components:
         target_id: { $ref: '#/components/schemas/BusinessId' }
         status: { $ref: '#/components/schemas/JobStatus' }
         stage: { type: string }
+        worker_state: { type: string, enum: [queued, running, completed, failed, cancelled, lease_expired] }
         error_code: { anyOf: [{ $ref: '#/components/schemas/ErrorCode' }, { type: 'null' }] }
         error_summary: { type: [string, 'null'] }
         retry_count: { type: integer, minimum: 0 }

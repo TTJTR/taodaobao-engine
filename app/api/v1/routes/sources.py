@@ -1,10 +1,10 @@
 import uuid
 from typing import Annotated
+from urllib.parse import unquote
 
-from fastapi import APIRouter, BackgroundTasks, Depends, Header, Query, Request, status
+from fastapi import APIRouter, Depends, Header, Query, Request, status
 
 from app.api.deps import (
-    AIEngineDependency,
     CurrentUser,
     DatabaseSession,
     FeishuAdapterDependency,
@@ -14,44 +14,66 @@ from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
 from app.core.idempotency import IdempotencyRoute, require_idempotency_key
 from app.core.responses import success_response
-from app.db.models import SourcePurpose, SourceStatus
+from app.db.models import ProcessStatus, SourcePurpose, SourceStatus
 from app.schemas.sources import (
     ImportLinkRequest,
     ImportTextRequest,
     SourceRead,
     UpdateSourceRequest,
 )
-from app.services.job_runner import run_source_job
+from app.services.source_files import MAX_SOURCE_FILE_BYTES
 from app.services.source_service import SourceService
 
-router = APIRouter(route_class=IdempotencyRoute)
+
+class SourceRoute(IdempotencyRoute):
+    def get_route_handler(self):
+        handler = super().get_route_handler()
+        if not self.path.endswith("/upload"):
+            return handler
+
+        async def limited_upload(request: Request):
+            received = 0
+
+            async def receive():
+                nonlocal received
+                message = await request.receive()
+                received += len(message.get("body", b""))
+                if received > MAX_SOURCE_FILE_BYTES:
+                    raise AppError(
+                        ErrorCode.VALIDATION_FAILED, "资料文件不能超过 10 MiB", status_code=413
+                    )
+                return message
+
+            return await handler(Request(request.scope, receive=receive))
+
+        return limited_upload
+
+
+router = APIRouter(route_class=SourceRoute)
+
+
+def _source_view(source, job=None) -> dict:
+    data = SourceRead.model_validate(source).model_dump(mode="json")
+    if job:
+        data["processing_job_id"] = str(job.id)
+        data["processing_error"] = job.error_summary if job.status == ProcessStatus.FAILED else None
+    return data
 
 
 @router.post("/import-link", status_code=status.HTTP_202_ACCEPTED)
 async def import_link(
     payload: ImportLinkRequest,
     request: Request,
-    background_tasks: BackgroundTasks,
     session: DatabaseSession,
     current_user: CurrentUser,
     workspace_id: WorkspaceId,
-    adapter: FeishuAdapterDependency,
-    ai_engine: AIEngineDependency,
+    _adapter: FeishuAdapterDependency,
     _: str = Depends(require_idempotency_key),
 ) -> dict[str, object]:
     result = await SourceService(session, workspace_id, current_user.id).import_link(
         url=str(payload.url),
         purpose=payload.purpose,
         customer_profile_id=payload.customer_profile_id,
-    )
-    background_tasks.add_task(
-        run_source_job,
-        result.job.id,
-        result.source.id,
-        workspace_id,
-        adapter,
-        ai_engine,
-        current_user.feishu_access_token,
     )
     return success_response(
         request,
@@ -68,11 +90,9 @@ async def import_link(
 async def import_text(
     payload: ImportTextRequest,
     request: Request,
-    background_tasks: BackgroundTasks,
     session: DatabaseSession,
     current_user: CurrentUser,
     workspace_id: WorkspaceId,
-    ai_engine: AIEngineDependency,
     demo_header: Annotated[str | None, Header(alias="X-Demo-Data")] = None,
     _: str = Depends(require_idempotency_key),
 ) -> dict[str, object]:
@@ -90,14 +110,32 @@ async def import_text(
         customer_profile_id=payload.customer_profile_id,
         is_demo=is_demo,
     )
-    background_tasks.add_task(
-        run_source_job,
-        result.job.id,
-        result.source.id,
-        workspace_id,
-        None,
-        ai_engine,
-        current_user.feishu_access_token,
+    return success_response(
+        request,
+        {
+            "job_id": str(result.job.id),
+            "target_id": str(result.source.id),
+            "status": result.job.status.value,
+            "poll_after_ms": 1000,
+        },
+    )
+
+
+@router.post("/upload", status_code=status.HTTP_202_ACCEPTED)
+async def upload_source(
+    request: Request,
+    session: DatabaseSession,
+    current_user: CurrentUser,
+    workspace_id: WorkspaceId,
+    purpose: SourcePurpose,
+    filename: Annotated[str, Header(alias="X-File-Name", min_length=1, max_length=1500)],
+    title: Annotated[str | None, Query(max_length=200)] = None,
+    customer_profile_id: uuid.UUID | None = None,
+    _: str = Depends(require_idempotency_key),
+) -> dict[str, object]:
+    result = await SourceService(session, workspace_id, current_user.id).import_file(
+        title=title, filename=unquote(filename), mime_type=request.headers.get("content-type", ""),
+        payload=await request.body(), purpose=purpose, customer_profile_id=customer_profile_id,
     )
     return success_response(
         request,
@@ -122,17 +160,19 @@ async def list_sources(
     status_filter: Annotated[SourceStatus | None, Query(alias="status")] = None,
     purpose: SourcePurpose | None = None,
 ) -> dict[str, object]:
-    items, total = await SourceService(session, workspace_id, current_user.id).list_sources(
+    service = SourceService(session, workspace_id, current_user.id)
+    items, total = await service.list_sources(
         page=page,
         page_size=page_size,
         keyword=keyword,
         status=status_filter,
         purpose=purpose,
     )
+    jobs = await service.latest_jobs([item.id for item in items])
     return success_response(
         request,
         {
-            "items": [SourceRead.model_validate(item).model_dump(mode="json") for item in items],
+            "items": [_source_view(item, jobs.get(item.id)) for item in items],
             "page": page,
             "page_size": page_size,
             "total": total,
@@ -149,8 +189,10 @@ async def get_source(
     current_user: CurrentUser,
     workspace_id: WorkspaceId,
 ) -> dict[str, object]:
-    source = await SourceService(session, workspace_id, current_user.id).get(source_id)
-    return success_response(request, SourceRead.model_validate(source).model_dump(mode="json"))
+    service = SourceService(session, workspace_id, current_user.id)
+    source = await service.get(source_id)
+    jobs = await service.latest_jobs([source_id])
+    return success_response(request, _source_view(source, jobs.get(source_id)))
 
 
 @router.delete("/{source_id}")
@@ -174,75 +216,28 @@ async def update_source(
     session: DatabaseSession,
     current_user: CurrentUser,
     workspace_id: WorkspaceId,
-    background_tasks: BackgroundTasks,
-    adapter: FeishuAdapterDependency,
-    ai_engine: AIEngineDependency,
     _: str = Depends(require_idempotency_key),
 ) -> dict[str, object]:
-    source, job = await SourceService(session, workspace_id, current_user.id).update(
+    source, _job = await SourceService(session, workspace_id, current_user.id).update(
         source_id,
         title=payload.title,
         purpose=payload.purpose,
         tags=payload.tags,
     )
-    if job is not None:
-        background_tasks.add_task(
-            run_source_job,
-            job.id,
-            source.id,
-            workspace_id,
-            adapter,
-            ai_engine,
-            current_user.feishu_access_token,
-        )
-    return success_response(request, SourceRead.model_validate(source).model_dump(mode="json"))
-
-
-async def _enqueue_source_action(
-    source_id,
-    action,
-    background_tasks,
-    session,
-    current_user,
-    workspace_id,
-    adapter,
-    ai_engine,
-):
-    result = await action(SourceService(session, workspace_id, current_user.id), source_id)
-    background_tasks.add_task(
-        run_source_job,
-        result.job.id,
-        result.source.id,
-        workspace_id,
-        adapter,
-        ai_engine,
-        current_user.feishu_access_token,
-    )
-    return result
+    return success_response(request, _source_view(source, _job))
 
 
 @router.post("/{source_id}/refresh", status_code=status.HTTP_202_ACCEPTED)
 async def refresh_source(
     source_id: uuid.UUID,
     request: Request,
-    background_tasks: BackgroundTasks,
     session: DatabaseSession,
     current_user: CurrentUser,
     workspace_id: WorkspaceId,
-    adapter: FeishuAdapterDependency,
-    ai_engine: AIEngineDependency,
+    _adapter: FeishuAdapterDependency,
     _: str = Depends(require_idempotency_key),
 ) -> dict[str, object]:
-    result = await _enqueue_source_action(
-        source_id,
-        lambda service, item_id: service.refresh(item_id),
-        background_tasks,
-        session,
-        current_user,
-        workspace_id,
-        adapter,
-        ai_engine,
-    )
+    result = await SourceService(session, workspace_id, current_user.id).refresh(source_id)
     return success_response(
         request,
         {"job_id": str(result.job.id), "target_id": str(result.source.id), "status": "pending"},
@@ -253,24 +248,12 @@ async def refresh_source(
 async def retry_source(
     source_id: uuid.UUID,
     request: Request,
-    background_tasks: BackgroundTasks,
     session: DatabaseSession,
     current_user: CurrentUser,
     workspace_id: WorkspaceId,
-    adapter: FeishuAdapterDependency,
-    ai_engine: AIEngineDependency,
     _: str = Depends(require_idempotency_key),
 ) -> dict[str, object]:
-    result = await _enqueue_source_action(
-        source_id,
-        lambda service, item_id: service.retry(item_id),
-        background_tasks,
-        session,
-        current_user,
-        workspace_id,
-        adapter,
-        ai_engine,
-    )
+    result = await SourceService(session, workspace_id, current_user.id).retry(source_id)
     return success_response(
         request,
         {"job_id": str(result.job.id), "target_id": str(result.source.id), "status": "pending"},

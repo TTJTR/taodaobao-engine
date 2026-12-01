@@ -5,6 +5,8 @@ from datetime import UTC, datetime
 
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.ai.model_client import ModelClientError
+from app.ai.token_budget import ACTIVE_TOKEN_BUDGET, BudgetExceededError, TokenBudget
 from app.contracts.ai import AIEngine
 from app.contracts.presentation import SlidePlanner
 from app.core.errors import ErrorCode
@@ -31,6 +33,29 @@ REQUIRED_SOLUTION_SECTIONS = frozenset(
         "suggested_questions",
     }
 )
+
+
+async def run_validated_generation(generate, validate):
+    """One transport retry and one feedback repair, within the caller's deadline."""
+    feedback = None
+    transport_retried = False
+    while True:
+        try:
+            return validate(await generate(feedback))
+        except (TimeoutError, ModelClientError) as exc:
+            if transport_retried or isinstance(exc, ModelClientError) and not exc.retryable:
+                raise
+            transport_retried = True
+            await asyncio.sleep(0.1)
+        except ValueError as exc:
+            if feedback is not None:
+                raise
+            # Pydantic errors include the rejected input unless explicitly hidden.
+            errors = getattr(exc, "errors", None)
+            feedback = (
+                str(errors(include_input=False, include_context=False, include_url=False))
+                if errors else str(exc)
+            )[:1500]
 
 
 class PresentationPlanningUnavailable(RuntimeError):
@@ -126,12 +151,22 @@ class AIHarness:
         context: dict,
         retrieval_snapshot: dict,
     ) -> dict | None:
+        budget = ACTIVE_TOKEN_BUDGET.get() or TokenBudget()
+        token = ACTIVE_TOKEN_BUDGET.set(budget)
+        try:
+            return await self._generate_with_retries(run_id, context, retrieval_snapshot)
+        finally:
+            ACTIVE_TOKEN_BUDGET.reset(token)
+
+    async def _generate_with_retries(self, run_id, context, retrieval_snapshot):
         last_error: Exception | None = None
         for attempt in range(self.max_retries + 1):
             try:
                 result = await self.engine.generate_solution(context, retrieval_snapshot)
                 self._validate_solution(result)
                 return result
+            except BudgetExceededError:
+                raise
             except Exception as exc:
                 last_error = exc
                 logger.warning(
@@ -158,6 +193,10 @@ class AIHarness:
         ]
         if invalid:
             raise ValueError(f"AI solution sections must be arrays: {', '.join(sorted(invalid))}")
+        if not any(result[name] for name in (
+            "requirement_understanding", "initial_recommendations", "pending_confirmations"
+        )):
+            raise ValueError("AI solution must contain substantive content or an explicit gap")
 
     async def _mark_failed(self, run_id: uuid.UUID, last_error: Exception | None) -> None:
         try:

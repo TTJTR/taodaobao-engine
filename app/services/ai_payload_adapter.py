@@ -82,9 +82,25 @@ def normalize_solution_v2_result(candidate: dict[str, Any]) -> dict[str, Any]:
         trusted = TrustedSolution.model_validate(candidate)
 
     trusted_data = trusted.model_dump(mode="json")
-    solution = Solution.model_validate(
-        {field: trusted_data[field] for field in _SOLUTION_FIELDS}
-    ).model_dump(mode="json")
+    solution_data = {field: trusted_data[field] for field in _SOLUTION_FIELDS}
+    published_pairs = {(item.asset_id, item.source_id) for item in trusted.sources}
+    entailed_items = {
+        (claim.section, claim.text)
+        for claim in trusted.claims
+        if claim.verification_status.value == "entailed"
+    }
+    # V2 can retain rejected draft claims for audit after removing their sources.
+    # Keep those claims in the ledger without putting dangling citations in the V1-shaped solution.
+    for field in _SOLUTION_FIELDS:
+        if field in {"sources", "suggested_questions"}:
+            continue
+        solution_data[field] = [
+            item for item in solution_data[field]
+            if not item["asset_id"]
+            or (item["asset_id"], item["source_id"]) in published_pairs
+            or (field, item["text"]) in entailed_items
+        ]
+    solution = Solution.model_validate(solution_data).model_dump(mode="json")
     claims = [
         {
             "claim_id": claim.claim_id,
@@ -161,6 +177,9 @@ def normalize_solution_v2_result(candidate: dict[str, Any]) -> dict[str, Any]:
 
 def _normalize_experience(item: dict[str, Any], rank: int) -> dict[str, Any]:
     data = dict(item.get("data") or {})
+    data.pop("source_chunk", None)
+    data.pop("source_passages", None)
+    data.pop("source_quote_sha256", None)
     source_id = str(item["source_id"])
     name = str(data.get("name") or data.get("title") or "已审核经验")
     applicable_problem = str(data.get("applicable_problem") or data.get("problem") or name)
@@ -188,6 +207,7 @@ def _normalize_experience(item: dict[str, Any], rank: int) -> dict[str, Any]:
 
 def _normalize_capability(item: dict[str, Any], rank: int) -> dict[str, Any]:
     data = dict(item.get("data") or {})
+    data.pop("source_chunk", None)
     source_id = str(item["source_id"])
     name = str(data.get("name") or data.get("title") or "已审核能力")
     data.update(

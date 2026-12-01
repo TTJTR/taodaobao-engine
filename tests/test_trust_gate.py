@@ -151,19 +151,29 @@ def test_gate_sends_stale_source_to_review() -> None:
 
 def test_current_permission_and_version_are_rechecked_before_evidence_is_shown() -> None:
     source_id = uuid.uuid4()
+    workspace_id = uuid.uuid4()
     evidence = SimpleNamespace(
         source_id=source_id,
+        workspace_id=workspace_id,
         permission_status="granted",
         source_version=1,
         reviewed_source_version=1,
     )
     source = SimpleNamespace(
         id=source_id,
+        workspace_id=workspace_id,
+        is_deleted=False,
         status=SourceStatus.COMPLETED,
         freshness_status=SourceFreshness.CURRENT,
         content_version=1,
     )
     assert _evidence_still_visible(evidence, {source_id: source})
+    source.workspace_id = uuid.uuid4()
+    assert not _evidence_still_visible(evidence, {source_id: source})
+    source.workspace_id = workspace_id
+    source.is_deleted = True
+    assert not _evidence_still_visible(evidence, {source_id: source})
+    source.is_deleted = False
     source.freshness_status = SourceFreshness.PERMISSION_DENIED
     assert not _evidence_still_visible(evidence, {source_id: source})
     source.freshness_status = SourceFreshness.CURRENT

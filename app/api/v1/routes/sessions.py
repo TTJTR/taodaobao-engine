@@ -10,7 +10,13 @@ from app.api.deps import (
 )
 from app.core.idempotency import IdempotencyRoute, require_idempotency_key
 from app.core.responses import success_response
-from app.schemas.chat import CreateSessionRequest, CreateTurnRequest, MessageRead, SessionRead
+from app.schemas.chat import (
+    CreateSessionRequest,
+    CreateTurnRequest,
+    ExploreSessionRequest,
+    MessageRead,
+    SessionRead,
+)
 from app.services.session_service import SessionService
 
 router = APIRouter(route_class=IdempotencyRoute)
@@ -76,6 +82,22 @@ async def get_session(
         MessageRead.model_validate(message).model_dump(mode="json") for message in messages
     ]
     return success_response(request, data)
+
+
+@router.post("/{session_id}/explore")
+async def explore_session(
+    session_id: uuid.UUID,
+    payload: ExploreSessionRequest,
+    request: Request,
+    session: DatabaseSession,
+    current_user: CurrentUser,
+    workspace_id: WorkspaceId,
+    _: str = Depends(require_idempotency_key),
+) -> dict[str, object]:
+    result = await SessionService(session, workspace_id, current_user.id).explore(
+        session_id, payload.content
+    )
+    return success_response(request, result)
 
 
 @router.post("/{session_id}/turns", status_code=status.HTTP_202_ACCEPTED)

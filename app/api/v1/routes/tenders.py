@@ -1,12 +1,20 @@
 import csv
 import io
+import json
 import uuid
 from typing import Annotated
 from urllib.parse import unquote
 
 from fastapi import APIRouter, Depends, Header, Query, Request, Response, status
 
-from app.api.deps import CurrentUser, DatabaseSession, WorkspaceId
+from app.api.deps import (
+    CurrentUser,
+    DatabaseSession,
+    WorkspaceId,
+    get_embedding_provider,
+    get_workspace_ai_engine,
+)
+from app.core.errors import AppError, ErrorCode
 from app.core.idempotency import IdempotencyRoute, require_idempotency_key
 from app.core.responses import success_response
 from app.schemas.v2 import (
@@ -73,6 +81,7 @@ def _item(row) -> dict:
         "ai_draft": row.ai_draft,
         "current_answer": row.current_answer,
         "evidence_status": row.evidence_status.value,
+        "verification": getattr(row, "verification", None),
         "evidence_refs": row.evidence_refs,
         "risks": row.risks,
         "internal_exp_links": row.internal_exp_links,
@@ -133,6 +142,8 @@ def _matrix_csv(rows) -> str:
             "risk_flags",
             "evidence_status",
             "review_status",
+            "verification_state",
+            "metric_comparison",
         ]
     )
     for item, requirement in rows:
@@ -150,6 +161,10 @@ def _matrix_csv(rows) -> str:
                 "; ".join(item.risk_flags),
                 item.evidence_status.value,
                 item.review_status,
+                (getattr(item, "verification", None) or {}).get("state", "legacy_unverified"),
+                json.dumps(item.verification, ensure_ascii=False)
+                if getattr(item, "verification", None)
+                else "",
             ]
         )
     return "\ufeff" + stream.getvalue()
@@ -268,8 +283,27 @@ async def get_tender(
     current_user: CurrentUser,
     workspace_id: WorkspaceId,
 ) -> dict:
-    row = await TenderService(session, workspace_id, current_user.id).get_tender(tender_id)
-    return success_response(request, _tender(row))
+    service = TenderService(session, workspace_id, current_user.id)
+    row = await service.get_tender(tender_id)
+    return success_response(
+        request, {**_tender(row), "parse_coverage": await service.parse_coverage(row)}
+    )
+
+
+@router.post("/{tender_id}/parse-coverage/{parse_version_id}/acknowledge")
+async def acknowledge_parse_coverage(
+    tender_id: uuid.UUID,
+    parse_version_id: uuid.UUID,
+    request: Request,
+    session: DatabaseSession,
+    current_user: CurrentUser,
+    workspace_id: WorkspaceId,
+    _: str = Depends(require_idempotency_key),
+) -> dict:
+    service = TenderService(session, workspace_id, current_user.id)
+    return success_response(
+        request, await service.acknowledge_parse_coverage(tender_id, parse_version_id)
+    )
 
 
 @router.post("/{tender_id}/parse-tasks", status_code=status.HTTP_202_ACCEPTED)
@@ -281,9 +315,10 @@ async def queue_tender_parse(
     current_user: CurrentUser,
     workspace_id: WorkspaceId,
     _: str = Depends(require_idempotency_key),
+    reparse: bool = False,
 ) -> dict:
     task = await TenderService(session, workspace_id, current_user.id).queue_parse(
-        tender_id, payload.raw_artifact_id
+        tender_id, payload.raw_artifact_id, reparse=reparse
     )
     return success_response(
         request,
@@ -306,9 +341,15 @@ async def get_tender_requirements(
     current_user: CurrentUser,
     workspace_id: WorkspaceId,
 ) -> dict:
-    rows = await TenderService(session, workspace_id, current_user.id).list_requirements(tender_id)
+    service = TenderService(session, workspace_id, current_user.id)
+    tender = await service.get_tender(tender_id)
+    rows = await service.list_requirements(tender_id)
     return success_response(
-        request, {"items": [_requirement(row) for row in rows], "total": len(rows)}
+        request, {
+            "items": [_requirement(row) for row in rows],
+            "total": len(rows),
+            "parse_coverage": await service.parse_coverage(tender),
+        }
     )
 
 
@@ -425,8 +466,22 @@ async def create_response_matrix(
     _: str = Depends(require_idempotency_key),
 ) -> dict:
     service = TenderService(session, workspace_id, current_user.id)
+    try:
+        embedding_provider = get_embedding_provider()
+    except AppError as exc:
+        if exc.code != ErrorCode.PROVIDER_UNAVAILABLE:
+            raise
+        embedding_provider = None
+    try:
+        ai_engine = await get_workspace_ai_engine(session, workspace_id)
+    except AppError as exc:
+        if exc.code != ErrorCode.PROVIDER_UNAVAILABLE:
+            raise
+        ai_engine = None
     row = await service.create_matrix(
-        tender_id, payload.experience_ids, payload.capability_ids, payload.intelligence_snapshot_id
+        tender_id, payload.experience_ids, payload.capability_ids, payload.intelligence_snapshot_id,
+        embedding_provider=embedding_provider, ai_engine=ai_engine,
+        evaluation_mode=payload.evaluation_mode,
     )
     matrix, items = await service.get_matrix(row.id)
     return success_response(

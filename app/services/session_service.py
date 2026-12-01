@@ -4,6 +4,8 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from app.api.deps import get_embedding_provider
+from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
 from app.db.models import (
     Message,
@@ -22,6 +24,7 @@ from app.db.repositories import (
     SolutionRunRepository,
 )
 from app.services.external_context_service import ExternalContextService
+from app.services.retrieval_service import RetrievalService
 
 
 class SessionService:
@@ -38,12 +41,6 @@ class SessionService:
         profile = await self.profiles.get(customer_profile_id)
         if profile is None:
             raise AppError(ErrorCode.VALIDATION_FAILED, "客户画像不存在", status_code=404)
-        if profile.status != ProfileStatus.CONFIRMED:
-            raise AppError(
-                ErrorCode.VALIDATION_FAILED,
-                "快速方案只能使用已确认客户画像",
-                status_code=409,
-            )
         chat = await self.sessions.create(
             customer_profile_id=customer_profile_id,
             created_by_id=self.user_id,
@@ -74,6 +71,62 @@ class SessionService:
             offset=(page - 1) * page_size, limit=page_size, profile_id=profile_id
         )
         return items, await self.sessions.count_filtered(profile_id=profile_id)
+
+    async def explore(self, session_id: uuid.UUID, content: str) -> dict:
+        chat = await self.get(session_id)
+        profile = await self.profiles.get(chat.customer_profile_id)
+        if profile is None:
+            raise AppError(ErrorCode.VALIDATION_FAILED, "客户画像不存在", status_code=404)
+        query = content.strip()
+        if not query:
+            raise AppError(ErrorCode.VALIDATION_FAILED, "请输入探索需求", status_code=422)
+        try:
+            provider = get_embedding_provider()
+        except AppError as exc:
+            if exc.code != ErrorCode.PROVIDER_UNAVAILABLE:
+                raise
+            provider = None
+        snapshot = await RetrievalService(self.session, self.workspace_id).retrieve(
+            query, embedding_provider=provider
+        )
+        cases = snapshot["experiences"]
+        fields = {
+            "goals": "客户希望通过本项目实现什么可衡量的目标？",
+            "constraints": "预算、上线时间和部署环境有哪些限制？",
+            "existing_systems": "需要对接哪些现有系统？",
+        }
+        profile_data = profile.profile or {}
+        questions = [question for field, question in fields.items() if not profile_data.get(field)]
+        if not questions:
+            questions = ["本次需求有哪些必须满足的验收指标？"]
+        case_names = [
+            item.get("source_title") or item["data"].get("name") or item["id"]
+            for item in cases
+        ]
+        result_text = "\n".join([
+            "需求探索",
+            "候选案例：" + ("、".join(case_names) or "没有找到可展示的案例"),
+            "建议追问",
+            *(f"· {question}" for question in questions),
+        ])
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"{self.workspace_id}:session-sequence:{session_id}"},
+        )
+        sequence = await self.messages.next_sequence(session_id)
+        for offset, (role, body) in enumerate(
+            [(MessageRole.USER, query), (MessageRole.ASSISTANT, result_text)]
+        ):
+            await self.messages.create(
+                session_id=session_id,
+                solution_run_id=None,
+                role=role,
+                content=body,
+                sequence=sequence + offset,
+            )
+        chat.updated_at = datetime.now(UTC)
+        await self.session.commit()
+        return {"mode": "explore", "cases": cases, "questions": questions}
 
     async def create_turn(
         self,
@@ -118,12 +171,13 @@ class SessionService:
                 "customer_name": profile.customer_name,
                 "profile": profile.profile,
                 "status": profile.status.value,
+                "version": getattr(profile, "version", None),
             },
             retrieval_snapshot={"external_context": external_context} if external_context else None,
             status=ProcessStatus.PENDING,
             retryable=False,
             stage="queued",
-            deadline_at=datetime.now(UTC) + timedelta(seconds=60),
+            deadline_at=datetime.now(UTC) + timedelta(seconds=settings.solution_deadline_seconds),
         )
         self.session.add(
             WorkflowTask(
