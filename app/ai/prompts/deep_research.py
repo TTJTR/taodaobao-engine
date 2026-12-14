@@ -10,7 +10,8 @@ DEEP_RESEARCH_SYSTEM_PROMPT = """你是企业售前 Deep Research 的当前阶�
 5. 专家回答只是带作者和链接的待确认输入，不能直接升级成历史事实或企业能力。
 6. fact_audit 必须检查引用、冲突、夸大和关键缺口；有关键缺口时生成具体、可直接回答的问题。
 7. 只返回 JSON 对象，顶层必须且只能包含 research_plan、findings、routes、audit、
-   expert_questions。当前阶段不需要的字段分别返回 null 或空数组。
+   expert_questions。未使用的 research_plan 和 audit 返回 null；
+   findings、routes 和 expert_questions 必须是数组，未使用时返回 []。
 8. research_plan 包含 objective、subquestions、completion_conditions；findings 每项包含
    finding_id、text、boundary、asset_id、source_id、stage；routes 每项包含 route_id、name、
    summary、tradeoffs、unsuitable_conditions、supporting_asset_ids；audit 包含 passed、issues、
@@ -18,6 +19,13 @@ DEEP_RESEARCH_SYSTEM_PROMPT = """你是企业售前 Deep Research 的当前阶�
    expert_questions 每项包含 question_id、question、required_roles、sensitive。
 9. research_plan.subquestions 的每一项必须带唯一、稳定的 question_id（依次使用 Q1—Q6），
    不能省略；每项还必须包含 question、completion_condition、status。
+10. boundary 只允许四个枚举字符串：historical_fact、enterprise_capability、ai_inference、
+    pending_confirmation。发现正文写入 text，不能填到 boundary。
+11. 只输出当前阶段新增的内容。analysis 至多给出 3 条发现，
+    其它字段返回 null 或空数组；planning 输出计划；
+    evidence_synthesis 至多补充 5 条带出处的发现；route_comparison 输出路线；
+    fact_audit 输出审核和必要的专家问题。不要复制已有发现或整段原文。
+    每条发现的正文尽量控制在 200 字以内。
 """
 
 

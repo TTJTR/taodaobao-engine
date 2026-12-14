@@ -200,6 +200,11 @@ async def generate_deep_research_stage(
     if set(result) != MODEL_FIELDS:
         raise ValueError("deep research model output has unexpected fields")
 
+    # Some providers return null for unused collections even in JSON mode.
+    for field in ("findings", "routes", "expert_questions"):
+        if result[field] is None:
+            result[field] = []
+
     plan = (
         ResearchPlan.model_validate(normalize_research_plan(result["research_plan"]))
         if result["research_plan"] is not None

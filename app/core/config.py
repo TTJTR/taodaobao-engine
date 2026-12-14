@@ -9,6 +9,17 @@ from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
+def _storage_default(local: str, container: str) -> Path:
+    """The runtime image owns /app/data, but its working directory is read-only."""
+    root = Path("/app/data")
+    if Path.cwd() == root.parent and root.is_dir():
+        # Production mounts the shared Web/Worker export volume here.
+        if container == "exports" and (root.parent / "exports").is_dir():
+            return root.parent / "exports"
+        return root / container
+    return Path(".local") / local
+
+
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(
         env_file=".env",
@@ -48,7 +59,9 @@ class Settings(BaseSettings):
     interactive_html_api_key: str | None = None
     interactive_html_model: str = "deepseek-chat"
     interactive_html_timeout_seconds: float = 180.0
-    presentation_export_dir: Path = Path(".local/exports")
+    presentation_export_dir: Path = Field(
+        default_factory=lambda: _storage_default("exports", "exports")
+    )
     pptx_renderer_timeout_seconds: int = 30
     pptx_renderer_max_output_bytes: int = 50 * 1024 * 1024
     database_url: str | None = None
@@ -79,7 +92,16 @@ class Settings(BaseSettings):
     oauth_state_cookie_name: str = "taodaobao_oauth_state"
     session_ttl_seconds: int = 8 * 60 * 60
     cookie_secure: bool = True
-    tender_storage_root: Path = Path(".local/tender-artifacts")
+    tender_storage_root: Path = Field(
+        default_factory=lambda: _storage_default("tender-artifacts", "uploads/tenders")
+    )
+    document_parser_backend: Literal["lightweight", "docling"] | None = None
+    docling_artifacts_path: str | None = None
+
+    @property
+    def use_docling(self) -> bool:
+        return (self.document_parser_backend or self.tender_parser_backend) == "docling"
+
     tender_parser_backend: Literal["lightweight", "docling"] = "lightweight"
     open_enrich_svc_url: str | None = None
     open_enrich_svc_token: str | None = None
@@ -93,8 +115,10 @@ class Settings(BaseSettings):
     bailian_search_timeout_seconds: float = 45.0
     bailian_search_max_results: int = 8
     usage_monitor_token: str | None = None
-    integration_state_dir: Path = Path(".local/integrations")
-    file_storage_root: Path = Path(".local/uploads")
+    integration_state_dir: Path = Field(
+        default_factory=lambda: _storage_default("integrations", "integrations")
+    )
+    file_storage_root: Path = Field(default_factory=lambda: _storage_default("uploads", "uploads"))
 
     @property
     def parsed_cors_origins(self) -> list[str]:

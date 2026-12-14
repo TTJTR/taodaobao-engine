@@ -19,7 +19,7 @@ from app.db.repositories import (
     TenderParseVersionRepository,
     TenderRequirementRepository,
 )
-from app.integrations.docling_adapter import DoclingAdapter
+from app.integrations.docling_adapter import MIME_SUFFIXES, DoclingAdapter
 from app.integrations.lightweight_document_parser import LightweightDocumentParser
 from app.integrations.protocols import DocumentIR, DocumentParserAdapter
 
@@ -27,6 +27,7 @@ MAX_TENDER_FILE_BYTES = 50 * 1024 * 1024
 MAX_TENDER_ARCHIVE_ENTRIES = 10_000
 MAX_TENDER_ARCHIVE_UNCOMPRESSED_BYTES = 250 * 1024 * 1024
 DEFAULT_PARSE_TIMEOUT_SECONDS = 300.0
+PPTX_MIME = "application/vnd.openxmlformats-officedocument.presentationml.presentation"
 SUPPORTED_MIME = {
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
@@ -127,7 +128,9 @@ class TenderParseWorker:
         sequence = await self.requirements.next_sequence(tender_id)
         requirement_count = 0
         for node in document_ir.nodes:
-            if node.node_type == "heading" or len(node.text.strip()) < 8:
+            if node.node_type == "heading" or (
+                len(node.text.strip()) < 8 and not node.location.get("table_row")
+            ):
                 continue
             await self.requirements.create(
                 tender_id=tender_id,
@@ -173,7 +176,9 @@ class TenderParseWorker:
 def read_and_validate_tender_source(
     source: bytes | Path, mime_type: str, filename: str | None
 ) -> bytes:
-    if mime_type not in SUPPORTED_MIME:
+    if mime_type == PPTX_MIME and not settings.use_docling:
+        raise AppError(ErrorCode.TENDER_FILE_UNSAFE, "PPTX 需要启用 Docling 解析", status_code=415)
+    if mime_type not in SUPPORTED_MIME and mime_type not in {"text/markdown", PPTX_MIME}:
         raise AppError(ErrorCode.TENDER_FILE_UNSAFE, "不支持的招标文件格式", status_code=415)
     if isinstance(source, Path):
         size = source.stat().st_size
@@ -197,6 +202,8 @@ def _validate_signature(payload: bytes, mime_type: str, filename: str | None) ->
         "application/vnd.openxmlformats-officedocument.wordprocessingml.document": {"", ".docx"},
         "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet": {"", ".xlsx"},
         "text/plain": {"", ".txt"},
+        "text/markdown": {"", ".md"},
+        PPTX_MIME: {"", MIME_SUFFIXES[PPTX_MIME]},
     }[mime_type]
     if suffix not in expected_suffixes:
         raise AppError(
@@ -208,7 +215,7 @@ def _validate_signature(payload: bytes, mime_type: str, filename: str | None) ->
         if not payload.startswith(b"%PDF-"):
             raise AppError(ErrorCode.TENDER_FILE_UNSAFE, "文件头不是有效 PDF", status_code=422)
         return
-    if mime_type == "text/plain":
+    if mime_type in {"text/plain", "text/markdown"}:
         try:
             payload.decode("utf-8", errors="strict")
         except UnicodeDecodeError as exc:
@@ -256,7 +263,13 @@ def _validate_signature(payload: bytes, mime_type: str, filename: str | None) ->
             status_code=422,
         ) from exc
     required_prefix = "word/" if mime_type.endswith("wordprocessingml.document") else "xl/"
+    if mime_type == PPTX_MIME:
+        required_prefix = "ppt/"
     has_required_part = any(name.startswith(required_prefix) for name in names)
+    if any(
+        name.lower().endswith("vbaproject.bin") or "/activex/" in name.lower() for name in names
+    ):
+        raise AppError(ErrorCode.TENDER_FILE_UNSAFE, "Office 文件包含活动内容", status_code=422)
     if "[Content_Types].xml" not in names or not has_required_part:
         raise AppError(
             ErrorCode.TENDER_FILE_UNSAFE,
@@ -281,7 +294,7 @@ def _failure_code(error: AppError) -> str:
 
 
 def _configured_parser() -> DocumentParserAdapter:
-    if settings.tender_parser_backend == "docling":
+    if settings.use_docling:
         return DoclingAdapter()
     return LightweightDocumentParser()
 

@@ -208,6 +208,7 @@ def _normalize_experience(item: dict[str, Any], rank: int) -> dict[str, Any]:
 def _normalize_capability(item: dict[str, Any], rank: int) -> dict[str, Any]:
     data = dict(item.get("data") or {})
     data.pop("source_chunk", None)
+    data.pop("source_quote_sha256", None)
     source_id = str(item["source_id"])
     name = str(data.get("name") or data.get("title") or "已审核能力")
     data.update(

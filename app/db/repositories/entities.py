@@ -628,7 +628,7 @@ class ExpertCollaborationRepository(BaseRepository[ExpertCollaboration]):
             .where(
                 ExpertCollaboration.research_task_id == task_id,
                 ExpertCollaboration.status.in_(
-                    ["draft", "awaiting_confirmation", "group_created", "sent"]
+                    ["draft", "awaiting_confirmation", "group_created", "sent", "failed"]
                 ),
                 *self._active_filters(),
             )

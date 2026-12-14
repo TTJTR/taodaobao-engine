@@ -160,7 +160,7 @@ async def _connections(session: DatabaseSession, workspace_id: uuid.UUID) -> lis
             "system_config_keys": ["DATABASE_URL", "REDIS_URL", "TENDER_PARSER_BACKEND"],
             "note": (
                 "当前使用轻量文档解析器，不包含 PyTorch/Docling。"
-                if settings.tender_parser_backend == "lightweight"
+                if not settings.use_docling
                 else "当前使用 Docling 增强解析 Worker。"
             ),
         },

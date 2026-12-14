@@ -3,7 +3,7 @@ from functools import lru_cache
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import Cookie, Depends
+from fastapi import Cookie, Depends, Request
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from app.ai import (
@@ -38,6 +38,7 @@ from app.services.model_connection_service import (
     workspace_ai_engine,
     workspace_rehearsal_workflow,
 )
+from app.services.public_demo import enforce_public_demo
 
 DatabaseSession = Annotated[AsyncSession, Depends(get_db)]
 
@@ -182,6 +183,7 @@ EmbeddingProviderDependency = Annotated[EmbeddingProvider, Depends(get_embedding
 
 
 async def get_current_user(
+    request: Request,
     session: DatabaseSession,
     codec: SessionCodecDependency,
     session_token: Annotated[str | None, Cookie(alias=settings.session_cookie_name)] = None,
@@ -208,6 +210,7 @@ async def get_current_user(
             "登录用户不存在或已停用",
             status_code=401,
         )
+    await enforce_public_demo(request, session, user)
     return user
 
 

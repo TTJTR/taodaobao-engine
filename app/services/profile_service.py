@@ -11,8 +11,6 @@ from app.db.models import (
     JobType,
     ProcessStatus,
     ProfileStatus,
-    ResearchTask,
-    Session,
 )
 from app.db.repositories import CustomerProfileRepository, JobRepository, SourceRepository
 
@@ -51,10 +49,6 @@ class CustomerProfileService:
         )
         if archived is not None:
             profile.is_deleted = False
-            profile.profile = {}
-            profile.status = ProfileStatus.PENDING_CONFIRMATION
-            profile.confirmed_by_id = None
-            profile.confirmed_at = None
         await self.session.commit()
         await self.session.refresh(profile)
         return await self.get(profile.id), True
@@ -73,20 +67,6 @@ class CustomerProfileService:
             raise AppError(
                 ErrorCode.VALIDATION_FAILED, "画像仍在生成，请等待完成后再删除", status_code=409
             )
-        for model in (Session, ResearchTask):
-            linked = await self.session.scalar(
-                select(model.id).where(
-                    model.workspace_id == self.workspace_id,
-                    model.customer_profile_id == profile.id,
-                    model.is_deleted.is_(False),
-                ).limit(1)
-            )
-            if linked is not None:
-                raise AppError(
-                    ErrorCode.VALIDATION_FAILED,
-                    "该画像仍被方案会话或研究任务引用",
-                    status_code=409,
-                )
         await self.profiles.soft_delete(profile)
         await self.session.commit()
 

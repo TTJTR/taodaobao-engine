@@ -214,6 +214,35 @@ class ResearchTaskService:
         await self.tasks.soft_delete(task)
         await self.session.commit()
 
+    async def record_manual_answer(
+        self, task_id: uuid.UUID, question_id: str, answer_text: str
+    ) -> ResearchTask:
+        await self._lock_task(task_id)
+        task = await self.get(task_id)
+        if task.status != ResearchTaskStatus.WAITING_EXPERT:
+            raise AppError(
+                ErrorCode.VALIDATION_FAILED, "研究已不在等待专家，请刷新", status_code=409
+            )
+        ids = {str(q["question_id"]) for q in task.expert_questions if q.get("question_id")}
+        if question_id not in (ids or {"manual"}):
+            raise AppError(ErrorCode.VALIDATION_FAILED, "问题不属于当前研究", status_code=422)
+        # Record the operator, never attribute an offline note to a Feishu expert.
+        task.audit = {
+            **(task.audit or {}),
+            "manual_expert_answer": {
+                "question_id": question_id,
+                "answer_text": answer_text,
+                "recorded_by": str(self.user_id),
+                "recorded_at": datetime.now(UTC).isoformat(),
+            },
+        }
+        task.status = ResearchTaskStatus.RESEARCHING
+        task.stage = "expert_feedback_received"
+        await enqueue_research_resume(self.session, task)
+        await self.session.commit()
+        await self.session.refresh(task)
+        return task
+
     async def continue_without_expert(self, task_id: uuid.UUID) -> ResearchTask:
         await self._lock_task(task_id)
         task = await self.get(task_id)

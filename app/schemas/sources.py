@@ -2,7 +2,7 @@ import uuid
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, HttpUrl, model_validator
+from pydantic import BaseModel, ConfigDict, Field, HttpUrl, field_validator, model_validator
 
 from app.db.models import (
     JobType,
@@ -63,6 +63,11 @@ class SourceRead(BaseModel):
     updated_at: datetime
     is_deleted: bool
     file_info: dict | None = None
+
+    @field_validator("file_info")
+    @classmethod
+    def public_file_metadata(cls, value):
+        return {k: v for k, v in value.items() if k != "_docling_chunks"} if value else value
 
 
 class JobRead(BaseModel):

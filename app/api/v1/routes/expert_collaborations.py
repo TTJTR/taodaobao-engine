@@ -1,4 +1,5 @@
 import hmac
+import re
 import uuid
 from typing import Annotated
 
@@ -56,13 +57,15 @@ def _verify_feishu_token(payload: dict) -> None:
 
 def _question_id_for_message(collaboration, text: str) -> str:
     questions = collaboration.questions or []
+    ids = [str(q["question_id"]) for q in questions if q.get("question_id")]
     explicit = [
-        str(item["question_id"]) for item in questions if str(item.get("question_id") or "") in text
+        qid for qid in ids
+        if re.search(rf"(?<![a-z0-9_-]){re.escape(qid)}(?![a-z0-9_-])", text, re.I)
     ]
-    if explicit:
+    if len(explicit) == 1:
         return explicit[0]
-    if len(questions) == 1:
-        return str(questions[0]["question_id"])
+    if len(ids) == 1 and not re.search(r"(?:EXP-Q|GAP-)\d+", text, re.I):
+        return ids[0]
     raise AppError(
         ErrorCode.VALIDATION_FAILED,
         "群内回复需包含问题编号，例如 EXP-Q1",
@@ -89,12 +92,15 @@ async def receive_native_feishu_event(
     _verify_feishu_token(payload)
     if payload.get("type") == "url_verification":
         return {"challenge": str(payload.get("challenge") or "")}
-    event = parse_text_message_event(payload)
+    try:
+        event = parse_text_message_event(payload)
+    except FeishuEventError as exc:
+        raise AppError(ErrorCode.VALIDATION_FAILED, "飞书消息格式无效", status_code=422) from exc
     if event is None:
         return {"code": 0}
     async with get_session_factory()() as session:
         collaboration, workspace_id, user_id = await resolve_collaboration_by_feishu_group(
-            session, event["chat_id"]
+            session, event["chat_id"], event.get("root_id")
         )
         candidate = next(
             (
@@ -147,8 +153,10 @@ async def list_expert_collaborations(
     page_size: Annotated[int, Query(ge=1, le=100)] = 20,
 ) -> dict[str, object]:
     repository = ExpertCollaborationRepository(session, workspace_id)
-    items = await repository.list_filtered(offset=(page - 1) * page_size, limit=page_size)
-    total = await repository.count_filtered()
+    items = await repository.list_filtered(
+        offset=(page - 1) * page_size, limit=page_size, user_id=current_user.id
+    )
+    total = await repository.count_filtered(user_id=current_user.id)
     return success_response(
         request,
         {

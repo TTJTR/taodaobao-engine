@@ -200,6 +200,8 @@ async def create_tender(
                 mime_type: {"schema": {"type": "string", "format": "binary"}}
                 for mime_type in (
                     "application/pdf",
+                    "text/markdown",
+                    "application/vnd.openxmlformats-officedocument.presentationml.presentation",
                     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                     "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
                     "text/plain",

@@ -11,6 +11,13 @@ from app.db.models import (
 )
 
 
+class ManualExpertAnswerRequest(BaseModel):
+    model_config = ConfigDict(str_strip_whitespace=True, extra="forbid")
+
+    question_id: str = Field(min_length=1, max_length=128)
+    answer_text: str = Field(min_length=1, max_length=4000)
+
+
 class CreateResearchTaskRequest(BaseModel):
     customer_profile_id: uuid.UUID
     session_id: uuid.UUID | None = None

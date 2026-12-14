@@ -17,6 +17,7 @@ from app.schemas.presentations import CreateInteractivePresentationRequest
 from app.schemas.v1 import (
     CancelResearchTaskRequest,
     CreateResearchTaskRequest,
+    ManualExpertAnswerRequest,
     ResearchContextRead,
     ResearchStepRead,
     ResearchTaskDetail,
@@ -193,6 +194,21 @@ async def cancel_research_task(
     task = await ResearchTaskService(session, workspace_id, current_user.id).cancel(
         task_id, payload.reason
     )
+    return success_response(request, serialize_task(task))
+
+
+@router.post("/{task_id}/manual-expert-answer", status_code=status.HTTP_202_ACCEPTED)
+async def submit_manual_answer(
+    task_id: uuid.UUID,
+    payload: ManualExpertAnswerRequest,
+    request: Request,
+    session: DatabaseSession,
+    current_user: CurrentUser,
+    workspace_id: WorkspaceId,
+    _: str = Depends(require_idempotency_key),
+) -> dict[str, object]:
+    service = ResearchTaskService(session, workspace_id, current_user.id)
+    task = await service.record_manual_answer(task_id, payload.question_id, payload.answer_text)
     return success_response(request, serialize_task(task))
 
 

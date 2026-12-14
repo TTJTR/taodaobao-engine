@@ -96,6 +96,18 @@ async def run_research_pipeline(
                 answers = await ResearchTaskService(session, workspace_id, user_id).expert_answers(
                     task.id
                 )
+                manual = (task.audit or {}).get("manual_expert_answer")
+                if manual:
+                    answers.append({
+                        "research_task_id": str(task.id),
+                        "question_id": manual["question_id"],
+                        "author_id": manual["recorded_by"],
+                        "author_name": "研究发起人手动转述（待核实）",
+                        "message_url": f"manual://research/{task.id}",
+                        "answer_text": manual["answer_text"],
+                        "source_ids": [],
+                        "boundary": "pending_confirmation",
+                    })
                 if answers and "awaiting_expert" not in completed:
                     await _run_stage(session, task, steps, "awaiting_expert", ai_engine, answers)
                     completed.add("awaiting_expert")
@@ -217,7 +229,11 @@ async def _run_stage(session, task, steps, stage, ai_engine, expert_answers) -> 
     task.findings = result.get("findings") or task.findings
     task.routes = result.get("routes") or task.routes
     skipped = expert_review_skipped(task)
-    task.audit = result.get("audit") or task.audit
+    manual = (task.audit or {}).get("manual_expert_answer")
+    if result.get("audit"):
+        task.audit = {k: v for k, v in result["audit"].items() if k != "manual_expert_answer"}
+    if manual:
+        task.audit = {**(task.audit or {}), "manual_expert_answer": manual}
     if skipped:
         task.audit = {**(task.audit or {}), EXPERT_REVIEW_STATUS: "skipped"}
     expert_context = result.get("expert_context") or {}

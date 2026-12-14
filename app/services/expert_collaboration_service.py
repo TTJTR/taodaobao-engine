@@ -179,6 +179,8 @@ class ExpertCollaborationService:
         questions: list[dict[str, Any]],
     ) -> ExpertCollaboration:
         item = await self.get(collaboration_id)
+        await self._lock_task(item.research_task_id)
+        await self.session.refresh(item)
         if item.status not in {
             CollaborationStatus.DRAFT,
             CollaborationStatus.AWAITING_CONFIRMATION,
@@ -211,14 +213,50 @@ class ExpertCollaborationService:
         await self.session.refresh(item)
         return item
 
+    async def _matching_group(self, item: ExpertCollaboration) -> str | None:
+        task = await self.tasks.get(item.research_task_id)
+        if task is None:
+            raise AppError(ErrorCode.VALIDATION_FAILED, "研究任务不存在", status_code=404)
+        # Serialize concurrent first sends for one customer. Never share a private
+        # research document with another salesperson or a different expert set.
+        await self.session.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"{self.workspace_id}:expert-group:{task.customer_profile_id}"},
+        )
+        candidates = await self.session.scalars(
+            select(ExpertCollaboration)
+            .join(ResearchTask, ResearchTask.id == ExpertCollaboration.research_task_id)
+            .where(
+                ResearchTask.workspace_id == self.workspace_id,
+                ResearchTask.customer_profile_id == task.customer_profile_id,
+                ResearchTask.created_by_id == self.user_id,
+                ResearchTask.is_deleted.is_(False),
+                ExpertCollaboration.workspace_id == self.workspace_id,
+                ExpertCollaboration.created_by_id == self.user_id,
+                ExpertCollaboration.is_deleted.is_(False),
+                ExpertCollaboration.status.in_(
+                    [CollaborationStatus.SENT, CollaborationStatus.GROUP_CREATED]
+                ),
+                ExpertCollaboration.feishu_group_id.is_not(None),
+                ExpertCollaboration.id != item.id,
+            )
+            .order_by(ExpertCollaboration.created_at.desc())
+        )
+        for previous in candidates:
+            if set(previous.selected_expert_ids) == set(item.selected_expert_ids):
+                return previous.feishu_group_id
+        return None
+
     async def confirm(self, collaboration_id: uuid.UUID) -> ExpertCollaboration:
         item = await self.get(collaboration_id)
         await self._lock_task(item.research_task_id)
+        await self.session.refresh(item)
         if item.status == CollaborationStatus.SENT:
             return item
         if item.status not in {
             CollaborationStatus.DRAFT,
             CollaborationStatus.AWAITING_CONFIRMATION,
+            CollaborationStatus.GROUP_CREATED,
             CollaborationStatus.FAILED,
         }:
             raise AppError(ErrorCode.VALIDATION_FAILED, "协作状态不可执行", status_code=409)
@@ -237,49 +275,54 @@ class ExpertCollaborationService:
             raise AppError(ErrorCode.VALIDATION_FAILED, "选中的专家已失效", status_code=409)
         if self.feishu is None:
             raise AppError(ErrorCode.PROVIDER_UNAVAILABLE, "飞书未配置", status_code=503)
-        bundle = self._content_bundle(item)
-        execution = dict((item.content_bundle or {}).get("_execution") or {})
-        bundle["_execution"] = execution
         try:
-            if not item.feishu_document_id:
-                document = await self.feishu.create_document(
-                    item.group_name, bundle["document"], feishu_user_token(creator, self.feishu)
-                )
-                item.feishu_document_id = document.document_id
-                item.feishu_document_url = document.url
-            item.status = CollaborationStatus.GROUP_CREATED
-            item.content_bundle = bundle
-            await self.session.commit()
-            bundle = self._content_bundle(item)
-            bundle["_execution"] = execution
-            if not item.feishu_group_id:
-                group = await self.feishu.create_group(
-                    item.group_name,
-                    [expert.feishu_user_id for expert in experts],
-                    feishu_user_token(creator, self.feishu),
-                    f"{item.id}:group",
-                )
-                item.feishu_group_id = group.chat_id
+            # Each commit releases the task lock. Reacquire and reload before
+            # choosing the next side effect, including on concurrent retries.
+            for _ in range(5):  # document, group, card, opening, final check
+                bundle = self._content_bundle(item)
+                execution = dict((item.content_bundle or {}).get("_execution") or {})
+                bundle["_execution"] = execution
+                if not item.feishu_document_id:
+                    document = await self.feishu.create_document(
+                        item.group_name, bundle["document"], feishu_user_token(creator, self.feishu)
+                    )
+                    if not document.document_id:
+                        raise ValueError("飞书未返回文档编号")
+                    item.feishu_document_id = document.document_id
+                    item.feishu_document_url = document.url
+                elif not item.feishu_group_id:
+                    item.feishu_group_id = await self._matching_group(item)
+                    if not item.feishu_group_id:
+                        group = await self.feishu.create_group(
+                            item.group_name,
+                            [expert.feishu_user_id for expert in experts],
+                            feishu_user_token(creator, self.feishu),
+                            f"{item.id}:group",
+                        )
+                        if not group.chat_id:
+                            raise ValueError("飞书未返回群编号")
+                        item.feishu_group_id = group.chat_id
+                elif not all(execution.get(k) for k in ("card_message_id", "opening_message_id")):
+                    kind = "opening" if execution.get("card_message_id") else "card"
+                    content = bundle["card"] if kind == "card" else bundle["group_opening"]
+                    message_id = await self.feishu.send_group_message(
+                        item.feishu_group_id, content, feishu_user_token(creator, self.feishu),
+                        f"{item.id}:{kind}",
+                    )
+                    if not message_id:
+                        raise ValueError("飞书未返回消息编号")
+                    execution[f"{kind}_message_id"] = message_id
+                else:
+                    break
+                item.status = CollaborationStatus.GROUP_CREATED
                 item.content_bundle = bundle
                 await self.session.commit()
-            if not execution.get("card_message_id"):
-                execution["card_message_id"] = await self.feishu.send_group_message(
-                    item.feishu_group_id,
-                    bundle["card"],
-                    feishu_user_token(creator, self.feishu),
-                    f"{item.id}:card",
-                )
-                item.content_bundle = bundle
-                await self.session.commit()
-            if not execution.get("opening_message_id"):
-                execution["opening_message_id"] = await self.feishu.send_group_message(
-                    item.feishu_group_id,
-                    {"text": bundle["group_opening"]["text"]},
-                    feishu_user_token(creator, self.feishu),
-                    f"{item.id}:opening",
-                )
-                item.content_bundle = bundle
-                await self.session.commit()
+                await self._lock_task(item.research_task_id)
+                await self.session.refresh(item)
+                if item.status == CollaborationStatus.SENT:
+                    return item
+            else:
+                raise RuntimeError("飞书发送状态未收敛")
         except Exception as exc:
             item.status = CollaborationStatus.FAILED
             item.error_code = ErrorCode.SOURCE_TEMPORARILY_UNAVAILABLE.value
@@ -572,6 +615,7 @@ class ExpertCollaborationService:
                 f"阶段结论：{report_summary}",
                 f"已确认企业依据：{evidence_summary}",
                 f"知识缺口与主要风险：{gap_summary}",
+                "请直接回复本卡片或开场消息，并在多题时标明问题编号。",
                 "待确认问题：",
                 *[f"{q['question_id']}：{q['question']}" for q in item.questions],
                 f"研究文档：{document_url}",
@@ -662,7 +706,7 @@ async def resolve_collaboration_workspace(
 
 
 async def resolve_collaboration_by_feishu_group(
-    session: AsyncSession, group_id: str
+    session: AsyncSession, group_id: str, root_id: str | None = None
 ) -> tuple[ExpertCollaboration, uuid.UUID, uuid.UUID]:
     statement = (
         select(ExpertCollaboration, ResearchTask.created_by_id)
@@ -673,8 +717,18 @@ async def resolve_collaboration_by_feishu_group(
             ResearchTask.is_deleted.is_(False),
         )
     )
-    row = (await session.execute(statement)).one_or_none()
-    if row is None:
+    rows = (await session.execute(statement)).all()
+    if not rows:
         raise AppError(ErrorCode.VALIDATION_FAILED, "飞书群未关联专家协作", status_code=404)
-    collaboration, created_by_id = row
+    if root_id:
+        rows = [
+            row for row in rows
+            if root_id in {
+                ((row[0].content_bundle or {}).get("_execution") or {}).get(key)
+                for key in ("card_message_id", "opening_message_id")
+            }
+        ]
+    if len(rows) != 1:
+        raise AppError(ErrorCode.VALIDATION_FAILED, "请回复对应研究卡片或开场消息", status_code=422)
+    collaboration, created_by_id = rows[0]
     return collaboration, collaboration.workspace_id, created_by_id

@@ -9,6 +9,7 @@ from sqlalchemy import select
 from app.ai.embedding import content_fingerprint
 from app.ai.token_budget import ACTIVE_TOKEN_BUDGET, BudgetExceededError, TokenBudget
 from app.contracts.ai import AIEngine
+from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
 from app.db.database import get_session_factory
 from app.db.models import (
@@ -36,6 +37,7 @@ from app.db.repositories import (
     UserRepository,
 )
 from app.integrations import FeishuAdapter
+from app.integrations.docling_adapter import DoclingAdapter, rich_text_mime
 from app.integrations.lightweight_document_parser import LightweightDocumentParser
 from app.integrations.protocols import FeishuCollaborator
 from app.services.ai_run_service import persist_last_ai_run
@@ -77,8 +79,11 @@ async def run_source_job(
     feishu_adapter: FeishuAdapter | None,
     ai_engine: AIEngine,
     access_token: str | None = None,
-    *, task_id: uuid.UUID | None = None, lease_owner: str | None = None,
-    bootstrap_error: Exception | None = None, extraction_error: Exception | None = None,
+    *,
+    task_id: uuid.UUID | None = None,
+    lease_owner: str | None = None,
+    bootstrap_error: Exception | None = None,
+    extraction_error: Exception | None = None,
 ) -> None:
     session_factory = get_session_factory()
     async with session_factory() as session:
@@ -129,10 +134,7 @@ async def run_source_job(
                     source.title = document.title
                     source.content = document.content
                     visible_authors = [item.name for item in collaborators if item.is_owner]
-                    source.author = (
-                        "、".join(dict.fromkeys(visible_authors))
-                        or document.author
-                    )
+                    source.author = "、".join(dict.fromkeys(visible_authors)) or document.author
                     source.source_url = document.source_url
                     source.source_updated_at = _parse_datetime(document.source_updated_at)
                     source.synced_at = datetime.now(UTC)
@@ -152,7 +154,11 @@ async def run_source_job(
                     ):
                         raise ValueError("上传原件不存在或文件指纹不符")
                     parsed, coverage = await asyncio.to_thread(
-                        LightweightDocumentParser().parse_source_text,
+                        (
+                            DoclingAdapter()
+                            if settings.use_docling
+                            else LightweightDocumentParser()
+                        ).parse_source_text,
                         payload,
                         source.file_info["mime_type"],
                     )
@@ -178,8 +184,34 @@ async def run_source_job(
                 if extraction_error is not None:
                     raise extraction_error
 
-                if source.purpose == SourcePurpose.EXPERIENCE:
+                manifest = (source.file_info or {}).get("_docling_chunks")
+                if settings.use_docling and source.purpose in (
+                    SourcePurpose.EXPERIENCE,
+                    SourcePurpose.CAPABILITY,
+                ):
+                    fingerprint = hashlib.sha256(source.content.encode()).hexdigest()
+                    if not manifest or source.file_info.get("text_sha256") != fingerprint:
+                        mime = rich_text_mime(raw_text)
+                        _, metadata = await asyncio.to_thread(
+                            DoclingAdapter().parse_source_text, source.content.encode(), mime
+                        )
+                        await fence()
+                        source.file_info = {
+                            **(source.file_info or {}),
+                            **metadata,
+                            "text_sha256": fingerprint,
+                        }
+                        manifest = metadata["_docling_chunks"]
+                    chunks = [item["text"] for item in manifest]
+                    if any(
+                        hashlib.sha256(m["text"].encode()).hexdigest() != m["chunk_sha256"]
+                        for m in manifest
+                    ):
+                        raise ValueError("资料分块指纹不一致，已停止提取")
+                else:
                     chunks = source_chunks(raw_text)
+
+                if source.purpose == SourcePurpose.EXPERIENCE:
                     drafts = await _extract_chunks(
                         session, source, chunks, ai_engine, fence, durable=bool(task_id)
                     )
@@ -210,7 +242,7 @@ async def run_source_job(
                     drafts = await _extract_chunks(
                         session,
                         source,
-                        source_chunks(raw_text),
+                        chunks,
                         ai_engine,
                         fence,
                         durable=bool(task_id),
@@ -302,7 +334,9 @@ async def _fence_source_task(session, task_id, owner, source_id):
     if task_id is None:
         return None
     task = await session.scalar(
-        select(WorkflowTask).where(WorkflowTask.id == task_id).with_for_update()
+        select(WorkflowTask)
+        .where(WorkflowTask.id == task_id)
+        .with_for_update()
         .execution_options(populate_existing=True)
     )
     if task is None or task.lease_owner != owner or task.status != WorkflowTaskStatus.RUNNING:
@@ -339,8 +373,13 @@ async def _extract_chunks(session, source, chunks, engine, fence, *, durable: bo
     token = ACTIVE_TOKEN_BUDGET.set(budget)
     try:
         for index, chunk in enumerate(chunks, start=1):
-            key = (source.id, source.content_version, index,
-                   hashlib.sha256(chunk.encode("utf8")).hexdigest(), source.purpose.value)
+            key = (
+                source.id,
+                source.content_version,
+                index,
+                hashlib.sha256(chunk.encode("utf8")).hexdigest(),
+                source.purpose.value,
+            )
             saved = await session.get(SourceChunkCheckpoint, key) if durable else None
             if saved is not None:
                 drafts.extend(saved.result)
@@ -360,9 +399,22 @@ async def _extract_chunks(session, source, chunks, engine, fence, *, durable: bo
                 for item in fresh:
                     if len(chunks) > 1:
                         item["source_chunk"] = chunk
+            manifest = (
+                (source.file_info or {}).get("_docling_chunks") if settings.use_docling else None
+            )
+            meta = manifest[index - 1] if manifest else None
             for item in fresh:
+                if meta:
+                    item["source_location"] = {
+                        k: meta[k] for k in ("headings", "pages", "page", "items", "chunk_sha256")
+                    }
                 quote = item.get("source_quote")
-                if isinstance(quote, str) and quote.strip() and quote in chunk:
+                if (
+                    isinstance(quote, str)
+                    and quote.strip()
+                    and quote in chunk
+                    and (not meta or (quote in meta["body"] and quote in source.content))
+                ):
                     digest = hashlib.sha256(quote.encode("utf8")).hexdigest()
                     item.update(source_quote_sha256=digest, source_anchor=f"sha256:{digest}")
                 else:
@@ -516,12 +568,15 @@ def _merge_experience_drafts(drafts: list[dict]) -> dict:
         values = dict.fromkeys(draft[field] for draft in drafts if draft.get(field))
         merged[field] = "\n".join(values) or None
     for field in ("prerequisites", "risks", "applicable_conditions", "tags"):
-        merged[field] = list(dict.fromkeys(
-            value for draft in drafts for value in _as_list(draft.get(field))
-        ))
+        merged[field] = list(
+            dict.fromkeys(value for draft in drafts for value in _as_list(draft.get(field)))
+        )
     cited = next((draft for draft in reversed(drafts) if draft.get("source_quote")), {})
     merged["source_quote"] = cited.get("source_quote")
     merged["source_anchor"] = cited.get("source_anchor")
+    merged.pop("source_location", None)
+    if cited.get("source_location"):
+        merged["source_location"] = cited["source_location"]
     statuses = {draft.get("evidence_status", "unclear") for draft in drafts}
     merged["evidence_status"] = statuses.pop() if len(statuses) == 1 else "unclear"
     # Prioritize the result so a late conclusion survives the embedding provider's input cap.
@@ -550,7 +605,8 @@ def _experience_provenance(text: str, version: int, drafts: list[dict], chunks: 
         offset += len(line)
     if len(chunks) > 1 and not tail_passages:
         # Preserve the closing passage even when the document uses no standard result labels.
-        tail_passages.append(chunks[-1].strip())
+        if chunks[-1].strip() in text:
+            tail_passages.append(chunks[-1].strip())
     primary = (quotes or tail_passages or [None])[-1]
     unique = dict.fromkeys([*tail_passages, *quotes])
     return {
@@ -562,9 +618,21 @@ def _experience_provenance(text: str, version: int, drafts: list[dict], chunks: 
         if primary
         else None,
         "source_passages": [
-            {"quote": quote, "quote_sha256": hashlib.sha256(quote.encode("utf8")).hexdigest(),
-             "source_version": version}
-            for quote in unique if quote
+            {
+                "quote": quote,
+                "quote_sha256": hashlib.sha256(quote.encode("utf8")).hexdigest(),
+                "source_version": version,
+                **next(
+                    (
+                        {"source_location": d["source_location"]}
+                        for d in drafts
+                        if d.get("source_quote") == quote and "source_location" in d
+                    ),
+                    {},
+                ),
+            }
+            for quote in unique
+            if quote
         ],
     }
 

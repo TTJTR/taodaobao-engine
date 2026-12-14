@@ -25,9 +25,10 @@ RUN python -m pip download --dest /parser-wheels \
         --extra-index-url https://pypi.org/simple \
         'torch==2.8.0+cpu' 'torchvision==0.23.0+cpu' \
     && printf 'torch==2.8.0+cpu\ntorchvision==0.23.0+cpu\n' > /tmp/parser-constraints.txt \
+    && python -c "import tomllib; print(*tomllib.load(open('pyproject.toml','rb'))['project']['optional-dependencies']['v2-parser'], sep=chr(10))" > /tmp/parser-requirements.txt \
     && python -m pip wheel --wheel-dir /parser-wheels \
         --find-links /parser-wheels \
-        --constraint /tmp/parser-constraints.txt 'docling>=2.0,<3.0'
+        --constraint /tmp/parser-constraints.txt -r /tmp/parser-requirements.txt
 
 
 FROM node:22-slim AS pptx-builder
@@ -84,7 +85,5 @@ RUN python -m pip install --no-cache-dir /parser-wheels/* \
     && apt-get update \
     && apt-get install --yes --no-install-recommends libgl1 libglib2.0-0 libxcb1 \
     && rm -rf /var/lib/apt/lists/* \
-    && rapidocr_models="$(python -c 'from pathlib import Path; import rapidocr; print(Path(rapidocr.__file__).parent / "models")')" \
-    && mkdir -p "${rapidocr_models}" \
-    && chown -R app:app "${rapidocr_models}"
+    && python -c "from docling.document_converter import DocumentConverter; from docling_core.transforms.chunker.hybrid_chunker import HybridChunker"
 USER app

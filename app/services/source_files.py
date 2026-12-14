@@ -1,4 +1,4 @@
-"""Validate uploads before queuing the original bytes for the lightweight parser."""
+"""Validate uploads before handing them to either parser."""
 
 import hashlib
 import io
@@ -6,14 +6,16 @@ import re
 import zipfile
 from pathlib import PurePosixPath
 
+from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
 from app.integrations.lightweight_document_parser import (
     DOCX_MIME,
     MARKDOWN_MIME,
     PDF_MIME,
     TXT_MIME,
+    XLSX_MIME,
 )
-from app.services.tender_parse_worker import read_and_validate_tender_source
+from app.services.tender_parse_worker import PPTX_MIME, read_and_validate_tender_source
 
 MAX_SOURCE_FILE_BYTES = 10 * 1024 * 1024
 MAX_SOURCE_TEXT_CHARACTERS = 200_000
@@ -23,6 +25,10 @@ _FILE_TYPES = {".pdf": PDF_MIME, ".docx": DOCX_MIME, ".md": MARKDOWN_MIME, ".txt
 def validate_source_file(payload: bytes, filename: str, content_type: str) -> dict:
     name = PurePosixPath(filename.replace("\\", "/")).name.strip()
     mime = _FILE_TYPES.get(PurePosixPath(name).suffix.lower())
+    if settings.use_docling:
+        mime = {".pptx": PPTX_MIME, ".xlsx": XLSX_MIME}.get(
+            PurePosixPath(name).suffix.lower(), mime
+        )
     if not mime:
         raise AppError(
             ErrorCode.VALIDATION_FAILED,

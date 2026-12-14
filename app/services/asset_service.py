@@ -77,7 +77,7 @@ class AssetService(Generic[AssetT]):
         provenance = {
             field: asset.data[field]
             for field in ("source_id", "source_quote", "source_anchor", "source_quote_sha256",
-                          "source_passages", "source_chunk", "evidence_status")
+                          "source_passages", "source_chunk", "source_location", "evidence_status")
             if field in asset.data
         }
         asset.data = {**data, **provenance}

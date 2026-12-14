@@ -80,4 +80,7 @@ def parse_text_message_event(payload: dict[str, Any]) -> dict[str, str] | None:
     }
     if not all(result.values()):
         raise FeishuEventError("Feishu message event omitted required fields")
+    root = message.get("root_id") or message.get("parent_id")
+    if root:
+        result["root_id"] = str(root)
     return result

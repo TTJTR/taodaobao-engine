@@ -28,6 +28,7 @@ from app.core.invitations import (
 from app.core.responses import success_response
 from app.core.security import InvalidSessionError
 from app.db.repositories import UserRepository
+from app.services.public_demo import is_public_demo
 
 router = APIRouter(route_class=IdempotencyRoute)
 
@@ -447,6 +448,7 @@ async def get_me(request: Request, current_user: CurrentUser) -> dict[str, objec
         {
             "id": str(current_user.id),
             "name": current_user.name,
+            "public_demo": is_public_demo(current_user),
             "avatar": current_user.avatar,
             "workspace_id": str(current_user.workspace_id),
         },

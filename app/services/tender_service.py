@@ -89,7 +89,7 @@ SUPPORTED_MIME = {
 class RequirementCandidate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    requirement_text: str = Field(min_length=8, max_length=20_000)
+    requirement_text: str = Field(min_length=1, max_length=20_000)
     category: str = Field(min_length=1, max_length=64)
     is_mandatory: bool
     acceptance_condition: str | None = Field(default=None, max_length=20_000)
@@ -101,7 +101,9 @@ class RequirementCandidate(BaseModel):
 
 def extract_requirement_candidate(node: dict[str, Any]) -> RequirementCandidate | None:
     text_value = str(node.get("text", "")).strip()
-    if node.get("node_type") == "heading" or len(text_value) < 8:
+    if node.get("node_type") == "heading" or (
+        len(text_value) < 8 and not (node.get("location") or {}).get("table_row")
+    ):
         return None
     source_location = deepcopy(node.get("location"))
     _validate_document_location(source_location)
@@ -394,10 +396,41 @@ class TenderService:
     ) -> TenderDocument:
         if customer_profile_id:
             await self._get(CustomerProfile, customer_profile_id)
-        text = extract_tender_text(
-            pasted_text=pasted_text, content_base64=content_base64, mime_type=mime_type
-        )
-        requirements = split_requirements(text)
+        locations = []
+        if settings.use_docling:
+            from app.services.tender_parse_worker import (
+                DEFAULT_PARSE_TIMEOUT_SECONDS,
+                _parse_docling_subprocess,
+                read_and_validate_tender_source,
+            )
+
+            kind = "text/plain" if pasted_text else mime_type or "text/plain"
+            try:
+                payload = (
+                    pasted_text.encode()
+                    if pasted_text
+                    else base64.b64decode(content_base64 or "", validate=True)
+                )
+                read_and_validate_tender_source(payload, kind, filename)
+                ir = await asyncio.wait_for(
+                    _parse_docling_subprocess(payload, kind, filename),
+                    DEFAULT_PARSE_TIMEOUT_SECONDS,
+                )
+            except (TimeoutError, ValueError, RuntimeError) as exc:
+                raise AppError(
+                    ErrorCode.TENDER_FILE_UNSAFE,
+                    "文档转换失败，请检查格式与解析配置",
+                    status_code=422,
+                ) from exc
+            text = "\n".join(n.text for n in ir.nodes)
+            rows = [n for n in ir.nodes if n.node_type != "heading" and n.text.strip()]
+            requirements = [n.text for n in rows]
+            locations = [n.location for n in rows]
+        else:
+            text = extract_tender_text(
+                pasted_text=pasted_text, content_base64=content_base64, mime_type=mime_type
+            )
+            requirements = split_requirements(text)
         if not requirements:
             raise AppError(
                 ErrorCode.TENDER_REQUIREMENT_EMPTY, "未提取到有效需求项", status_code=422
@@ -424,7 +457,10 @@ class TenderService:
                     requirement_text=requirement,
                     category="general",
                     mandatory=bool(re.search(r"必须|应当|不得|须|shall|must", requirement, re.I)),
-                    source_location={"sequence": sequence},
+                    source_location={
+                        "sequence": sequence,
+                        **(locations[sequence - 1] if locations else {}),
+                    },
                     status=TenderRequirementStatus.AI_DRAFT,
                 )
             )
@@ -542,11 +578,13 @@ class TenderService:
                 status_code=409,
             )
         task = await self.session.scalar(
-            select(WorkflowTask).where(
+            select(WorkflowTask)
+            .where(
                 WorkflowTask.kind == "tender_parse",
                 WorkflowTask.target_id == tender_id,
                 *self._filters(WorkflowTask),
-            ).with_for_update()
+            )
+            .with_for_update()
         )
         if task is None:
             task = WorkflowTask(
@@ -959,7 +997,10 @@ class TenderService:
         experience_ids: list[uuid.UUID],
         capability_ids: list[uuid.UUID],
         intelligence_snapshot_id: uuid.UUID | None,
-        *, embedding_provider=None, ai_engine=None, evaluation_mode: bool = False,
+        *,
+        embedding_provider=None,
+        ai_engine=None,
+        evaluation_mode: bool = False,
         evaluation_requirement_ids: set[uuid.UUID] | None = None,
     ) -> ResponseMatrix:
         await self._require_parse_coverage(await self.get_tender(tender_id))
@@ -1072,8 +1113,11 @@ class TenderService:
             **snapshot,
             "resource_usage": budget.resource_usage(),
             "processing": {
-                "total": total, "selected": len(requirements), "processed": len(results),
-                "evaluation_mode": evaluation_mode, "stop_reason": stop_reason,
+                "total": total,
+                "selected": len(requirements),
+                "processed": len(results),
+                "evaluation_mode": evaluation_mode,
+                "stop_reason": stop_reason,
             },
         }
         await self.session.commit()

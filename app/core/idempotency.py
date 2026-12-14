@@ -12,7 +12,7 @@ from sqlalchemy import select, text
 
 from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
-from app.core.security import InvalidSessionError, SessionCodec
+from app.core.security import InvalidSessionError, SessionClaims, SessionCodec
 from app.db.database import get_session_factory
 from app.db.models import IdempotencyRecord
 
@@ -64,13 +64,13 @@ async def build_request_hash(request: Request) -> str:
     return digest.hexdigest()
 
 
-def get_request_workspace_id(request: Request) -> uuid.UUID | None:
+def get_request_claims(request: Request) -> SessionClaims | None:
     token = request.cookies.get(settings.session_cookie_name)
     if not token:
         return None
     try:
         codec = SessionCodec(settings.session_secret, settings.session_ttl_seconds)
-        return codec.decode(token).workspace_id
+        return codec.decode(token)
     except InvalidSessionError:
         return None
 
@@ -176,14 +176,14 @@ class IdempotencyRoute(APIRoute):
             if not 16 <= len(key) <= 128:
                 return await route_handler(request)
 
-            workspace_id = get_request_workspace_id(request)
-            if workspace_id is None:
+            claims = get_request_claims(request)
+            if claims is None:
                 return await route_handler(request)
 
             request_hash = await build_request_hash(request)
             return await get_idempotency_backend().execute(
-                workspace_id=workspace_id,
-                key=key,
+                workspace_id=claims.workspace_id,
+                key=hashlib.sha256(f"{claims.user_id}:{key}".encode()).hexdigest(),
                 request_hash=request_hash,
                 handler=lambda: route_handler(request),
             )
