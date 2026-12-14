@@ -29,6 +29,7 @@ from app.core.responses import success_response
 from app.core.security import InvalidSessionError
 from app.db.repositories import UserRepository
 from app.services.public_demo import is_public_demo
+from app.services.public_invites import PUBLIC_PREFIX, is_public_token, public_claims_for_code
 
 router = APIRouter(route_class=IdempotencyRoute)
 
@@ -219,7 +220,7 @@ async def verify_invitation(
     redemption_store: InvitationRedemptionStoreDependency,
     _: str = Depends(require_idempotency_key),
 ) -> dict[str, object]:
-    claims: InvitationClaims | None = None
+    claims: InvitationClaims | None = public_claims_for_code(payload.invitation_code)
     redemption_number: int | None = None
     proof_token_hash: str | None = None
     if settings.invitation_signing_secret:
@@ -227,7 +228,9 @@ async def verify_invitation(
             payload.invitation_code,
             settings.invitation_signing_secret,
         )
-        if short_code_hash is not None:
+        if claims is not None:
+            pass
+        elif short_code_hash is not None:
             registered = await redemption_store.redeem_registered(short_code_hash)
             if registered is not None:
                 proof_token_hash = short_code_hash
@@ -292,6 +295,9 @@ async def start_demo_session(
     """
     token_hash = invitation_proof_token_hash(invitation)
     redemption_number = invitation_proof_redemption_number(invitation)
+    public_invitation = bool(token_hash and is_public_token(token_hash))
+    if token_hash and token_hash.startswith("public") and not public_invitation:
+        raise AppError(ErrorCode.INVITE_CODE_INVALID, "体验码已停用", status_code=401)
     accepted = (
         await redemption_store.consume(token_hash, redemption_number)
         if token_hash is not None and redemption_number is not None
@@ -306,13 +312,14 @@ async def start_demo_session(
 
     identity_seed = token_hash or hashlib.sha256((invitation or "").encode()).hexdigest()
     suffix = redemption_number or 1
-    demo_identity = f"demo-judge:{identity_seed[:24]}:{suffix}"
+    prefix = PUBLIC_PREFIX if public_invitation else "demo-judge:"
+    demo_identity = f"{prefix}{identity_seed[:24]}:{suffix}"
     users = UserRepository(session, settings.demo_workspace_id)
     user = await users.get_by_feishu_user_id(demo_identity)
     if user is None:
         user = await users.create(
             feishu_user_id=demo_identity,
-            name=f"评委体验用户 {suffix:02d}",
+            name=f"公开体验访客 {suffix:02d}" if public_invitation else f"评委体验用户 {suffix:02d}",
             avatar=None,
         )
         await session.commit()

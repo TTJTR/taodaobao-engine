@@ -9,6 +9,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.config import settings
 from app.core.errors import AppError, ErrorCode
 from app.db.models import RehearsalSession, ResearchTask, Session, User
+from app.services.public_invites import PUBLIC_PREFIX, READ_ROOTS, consume_interaction, is_public_token
 
 _PRIVATE = {
     "sessions": (Session, {"turns", "explore"}),
@@ -22,7 +23,7 @@ _PRIVATE = {
 
 def is_public_demo(user: User) -> bool:
     return user.feishu_user_id.startswith(
-        ("demo-judge:", "public-demo:", "public-guest:", "visitor:", "guest:")
+        (PUBLIC_PREFIX, "demo-judge:", "public-demo:", "public-guest:", "visitor:", "guest:")
     )
 
 
@@ -50,7 +51,19 @@ async def enforce_public_demo(request: Request, session: AsyncSession, user: Use
     path = request.url.path.removeprefix(request.scope.get("root_path", "")).removeprefix(
         settings.api_prefix
     )
-    if not allowed_request(request.method, path):
+    fixed_code_visitor = user.feishu_user_id.startswith(PUBLIC_PREFIX)
+    if fixed_code_visitor:
+        parts = user.feishu_user_id.split(":")
+        if (
+            len(parts) != 3
+            or user.workspace_id != settings.demo_workspace_id
+            or not is_public_token(parts[1])
+        ):
+            raise AppError(ErrorCode.AUTH_REQUIRED, "体验登录已失效，请重新输入体验码", status_code=401)
+    allowed = allowed_request(request.method, path)
+    if fixed_code_visitor and request.method in {"GET", "HEAD"}:
+        allowed = allowed and path.strip("/").split("/")[0] in READ_ROOTS
+    if not allowed:
         raise AppError(
             ErrorCode.PUBLIC_DEMO_FORBIDDEN,
             "访客仅可查看共享资料。请使用飞书成员账号执行此操作。",
@@ -60,6 +73,8 @@ async def enforce_public_demo(request: Request, session: AsyncSession, user: Use
         return
     parts = path.split("/")
     if len(parts) != 4:
+        if fixed_code_visitor and path != "/auth/logout":
+            await consume_interaction(str(user.id))
         return
     model = _PRIVATE[parts[1]][0]
     owned = await session.scalar(
@@ -74,3 +89,5 @@ async def enforce_public_demo(request: Request, session: AsyncSession, user: Use
         raise AppError(
             ErrorCode.PUBLIC_DEMO_FORBIDDEN, "访客只能操作自己的会话、研究和演练。", status_code=403
         )
+    if fixed_code_visitor:
+        await consume_interaction(str(user.id))
